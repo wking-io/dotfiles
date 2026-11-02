@@ -2,7 +2,7 @@
 'use strict';
 /**
  * Capture light and dark screenshots of one region of the local Dash server
- * (the Rex `prod` tab, https://localhost:7445) through the debug Chrome on
+ * (the worktree's `prod:<worktree>` Rex tab, $DASH_BASE) through the debug Chrome on
  * port 9222 that dash-browser-verify uses.
  *
  * Usage (from the Stratus repo root, so Playwright resolves):
@@ -22,7 +22,7 @@
  *   TARGET        CSS selector for the changed element (must be unique)
  *   CLIP_TO       closest() selector to crop to (default: the target itself)
  *   HEADER        optional regex for a heading just above CLIP_TO to include
- *   DASH_BASE     default https://localhost:7445
+ *   DASH_BASE     set by the stratus-prod pi extension; default https://localhost:7445
  *
  * Dark mode is toggled client-side (html.dark-mode + data-mode) so the user's
  * persisted Appearance preference is never changed.

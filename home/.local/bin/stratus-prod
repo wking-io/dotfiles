@@ -1,0 +1,219 @@
+#!/usr/bin/env bash
+# stratus-prod: run `pnpm prod` (local Dash build proxied to production) for a
+# Stratus worktree on a stable per-worktree port, in its own Rex tab.
+#
+# Usage:
+#   stratus-prod [WORKTREE_DIR]   start (or report) the server for a worktree (default: cwd's worktree)
+#   stratus-prod --auto DIR       like start, but skip quietly past the running-server cap
+#   stratus-prod --stop [DIR]     stop the server for a worktree and close its Rex tab
+#   stratus-prod --all            start servers for every worktree with node_modules, staggered
+#   stratus-prod --list           show assigned ports and whether each server is listening
+#   stratus-prod --port [DIR]     print the assigned port for a worktree
+#   stratus-prod --url [DIR]      print https://localhost:<port> for a worktree
+#
+# Ports live in ~/.local/state/stratus-prod/ports.json. The main checkout keeps
+# 7445 (the Vite default); worktrees get the next free port above the highest
+# assigned one. Rex tabs are named "prod:<worktree-basename>".
+# The pi extension ~/.pi/agent/extensions/stratus-prod.ts calls --auto on
+# session start and --stop when the last pi session in a worktree quits.
+#
+# Environment: STRATUS_MAIN (main checkout), STRATUS_PROD_MAX (cap for --auto,
+# default 6; each server holds about 5 GB), STRATUS_PROD_STAGGER (seconds, --all).
+set -euo pipefail
+
+MAIN_CHECKOUT="${STRATUS_MAIN:-$HOME/Developer/work/stratus}"
+STATE_DIR="$HOME/.local/state/stratus-prod"
+PORTS_FILE="$STATE_DIR/ports.json"
+LOCK_DIR="$STATE_DIR/ports.lock"
+BASE_PORT=7445
+STAGGER_SECONDS="${STRATUS_PROD_STAGGER:-20}"
+MAX_AUTO_SERVERS="${STRATUS_PROD_MAX:-6}"
+
+mkdir -p "$STATE_DIR"
+[ -f "$PORTS_FILE" ] || echo '{}' >"$PORTS_FILE"
+
+die() { echo "stratus-prod: $*" >&2; exit 1; }
+
+worktree_root() {
+  git -C "${1:-.}" rev-parse --show-toplevel 2>/dev/null || die "not a git worktree: ${1:-.}"
+}
+
+listener_pid() {
+  lsof -nP -iTCP:"$1" -sTCP:LISTEN -t 2>/dev/null | head -1
+}
+
+listener_cwd() {
+  local pid
+  pid=$(listener_pid "$1")
+  [ -n "$pid" ] || return 1
+  lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p'
+}
+
+# Two pi sessions can start at once; serialize port assignment with mkdir.
+with_ports_lock() {
+  local tries=0
+  until mkdir "$LOCK_DIR" 2>/dev/null; do
+    tries=$((tries + 1))
+    # Assignment takes milliseconds; a lock held for 5 s belongs to a crashed run.
+    if [ $tries -gt 50 ]; then rmdir "$LOCK_DIR" 2>/dev/null || true; tries=0; fi
+    sleep 0.1
+  done
+  local status=0
+  "$@" || status=$?
+  rmdir "$LOCK_DIR" 2>/dev/null || true
+  return $status
+}
+
+# A server started by hand (`--port 7446`) for this worktree keeps its port.
+adopted_port() {
+  local dir="$1" port
+  for port in $(lsof -nP -iTCP -sTCP:LISTEN 2>/dev/null | awk '$1 == "node" {sub(/.*:/, "", $9); print $9}' | sort -un); do
+    [ "$port" -ge "$BASE_PORT" ] && [ "$port" -lt $((BASE_PORT + 100)) ] || continue
+    [ "$(listener_cwd "$port")" = "$dir/src/apps/dash" ] && { echo "$port"; return 0; }
+  done
+  return 1
+}
+
+assign_port() {
+  local dir="$1" port
+  port=$(jq -r --arg d "$dir" '.[$d] // empty' "$PORTS_FILE")
+  if [ -z "$port" ]; then
+    if port=$(adopted_port "$dir"); then
+      :
+    elif [ "$dir" = "$MAIN_CHECKOUT" ]; then
+      port=$BASE_PORT
+    else
+      port=$(jq -r --argjson b "$BASE_PORT" '([.[]] + [$b]) | max + 1' "$PORTS_FILE")
+      # Skip ports something else already listens on (stray previews, other tools).
+      while [ -n "$(listener_pid "$port")" ]; do port=$((port + 1)); done
+    fi
+    jq --arg d "$dir" --argjson p "$port" '.[$d] = $p' "$PORTS_FILE" >"$PORTS_FILE.tmp"
+    mv "$PORTS_FILE.tmp" "$PORTS_FILE"
+  fi
+  echo "$port"
+}
+
+port_for() { with_ports_lock assign_port "$1"; }
+
+all_worktrees() {
+  git -C "$MAIN_CHECKOUT" worktree list --porcelain | sed -n 's/^worktree //p'
+}
+
+running_count() {
+  local n=0 dir port owner
+  while read -r dir; do
+    port=$(jq -r --arg d "$dir" '.[$d] // empty' "$PORTS_FILE")
+    [ -n "$port" ] || continue
+    if owner=$(listener_cwd "$port") && [ "$owner" = "$dir/src/apps/dash" ]; then n=$((n + 1)); fi
+  done < <(all_worktrees)
+  echo "$n"
+}
+
+start_one() {
+  local dir port name owner node_bin auto="${2:-}"
+  dir=$(worktree_root "$1")
+  [ -d "$dir/node_modules/.pnpm" ] || die "$dir has no node_modules; run pnpm install there first"
+  port=$(port_for "$dir")
+  name="prod:$(basename "$dir")"
+
+  if owner=$(listener_cwd "$port"); then
+    if [ "$owner" = "$dir/src/apps/dash" ]; then
+      echo "$name already running: https://localhost:$port/"
+      return 0
+    fi
+    die "port $port is taken by $owner; fix $PORTS_FILE"
+  fi
+
+  if [ "$auto" = auto ] && [ "$(running_count)" -ge "$MAX_AUTO_SERVERS" ]; then
+    die "cap reached: $MAX_AUTO_SERVERS servers already running (STRATUS_PROD_MAX); run \`stratus-prod $dir\` to start anyway"
+  fi
+
+  [ -n "${REX_SESSION:-}" ] || die "REX_SESSION is not set; run inside Rex"
+  node_bin=$(command -v node)
+
+  # BROWSER=none stops Vite's `open: true` from opening a tab per server.
+  # dev-wrapper runs the given command with cwd src/apps/dash.
+  rex window new -s "$REX_SESSION" "$name" -c "$dir" --keep-open --focus=false --json -- \
+    env BROWSER=none DASH_TARGET_URL=https://dash.cloudflare.com \
+    NODE_OPTIONS=--max_old_space_size=8192 \
+    "$node_bin" src/apps/dash/vite/dev-wrapper.mjs \
+    "$node_bin" node_modules/vite/bin/vite.js --config vite/vite.dev.mts \
+    --port "$port" --strictPort \
+    | jq -r --arg n "$name" --arg p "$port" '"\($n) started (block \(.block_ids[0])): https://localhost:\($p)/"'
+}
+
+stop_one() {
+  local dir port name pid parent owner window_ids
+  dir=$(worktree_root "$1")
+  name="prod:$(basename "$dir")"
+  port=$(jq -r --arg d "$dir" '.[$d] // empty' "$PORTS_FILE")
+  if [ -n "$port" ] && owner=$(listener_cwd "$port") && [ "$owner" = "$dir/src/apps/dash" ]; then
+    pid=$(listener_pid "$port")
+    parent=$(ps -o ppid= -p "$pid" | tr -d ' ')
+    # The parent is dev-wrapper.mjs; stop it too so it does not linger.
+    if ps -o command= -p "$parent" 2>/dev/null | grep -q 'dev-wrapper.mjs'; then
+      kill "$parent" 2>/dev/null || true
+    fi
+    kill "$pid" 2>/dev/null || true
+    echo "$name stopped (port $port)"
+  else
+    echo "$name not running"
+  fi
+  # Marker written by the pi extension for servers it auto-started.
+  rm -f "$STATE_DIR/auto-started/$(jq -rn --arg d "$dir" '$d | @uri')"
+  if [ -n "${REX_SESSION:-}" ]; then
+    window_ids=$(rex window ls -s "$REX_SESSION" --json 2>/dev/null \
+      | jq -r --arg n "$name" '.windows[] | select(.label == $n) | .window_id')
+    # shellcheck disable=SC2086
+    [ -z "$window_ids" ] || rex window close -s "$REX_SESSION" $window_ids >/dev/null 2>&1 || true
+  fi
+}
+
+case "${1:-}" in
+  --list)
+    all_worktrees | while read -r dir; do
+      port=$(jq -r --arg d "$dir" '.[$d] // "-"' "$PORTS_FILE")
+      state=stopped
+      if [ "$port" != "-" ] && owner=$(listener_cwd "$port"); then
+        [ "$owner" = "$dir/src/apps/dash" ] && state=running || state="port taken by $owner"
+      fi
+      printf '%-6s %-9s %s\n' "$port" "$state" "$dir"
+    done
+    ;;
+  --port)
+    port_for "$(worktree_root "${2:-.}")"
+    ;;
+  --url)
+    echo "https://localhost:$(port_for "$(worktree_root "${2:-.}")")"
+    ;;
+  --auto)
+    start_one "${2:-.}" auto
+    ;;
+  --stop)
+    stop_one "${2:-.}"
+    ;;
+  --all)
+    first=1
+    all_worktrees | while read -r dir; do
+      [ -d "$dir/node_modules/.pnpm" ] || { echo "skip (no node_modules): $dir"; continue; }
+      port=$(port_for "$dir")
+      if owner=$(listener_cwd "$port") && [ "$owner" = "$dir/src/apps/dash" ]; then
+        echo "prod:$(basename "$dir") already running: https://localhost:$port/"
+        continue
+      fi
+      # Stagger cold starts so the dependency pre-bundles don't all run at once.
+      [ $first -eq 1 ] || sleep "$STAGGER_SECONDS"
+      first=0
+      start_one "$dir" || true
+    done
+    ;;
+  -h|--help)
+    sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'
+    ;;
+  -*)
+    die "unknown option $1 (see --help)"
+    ;;
+  *)
+    start_one "${1:-.}"
+    ;;
+esac

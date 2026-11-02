@@ -54,13 +54,12 @@ Done when the branch exists on `origin` with exactly the fix commit.
 
 ### UI: before/after screenshots
 
-Capture MR screenshots **only from the running local Dash server in the Rex tab labelled `prod`** (`pnpm prod` → `https://localhost:7445`, local build proxied to production data). Simulated renders, preview environments, and production itself are out of bounds for MR screenshots.
+Capture MR screenshots **only from the running local Dash server for the worktree that holds the fix** (`pnpm prod`: local build proxied to production data). Each worktree has its own port and Rex tab, `prod:<worktree-basename>`, managed by `stratus-prod`; the main checkout keeps `https://localhost:7445`. Simulated renders, preview environments, and production itself are out of bounds for MR screenshots.
 
-1. **Find the server.** `rex window ls -s "$REX_SESSION" --json`, take the window labelled `prod`, and `rex capture -b <block> --trim`. It must show `Local: https://localhost:7445/` with no `Build error` after it.
-   - A `Build error` / `UNLOADABLE_DEPENDENCY` after a branch switch means a stale module graph. Restart it in the same tab. If the pane runs `pnpm prod` directly (no shell underneath), Ctrl-C closes the pane. Run `rex split -b <block> --split=below -c <repo> --label prod --keep-open --focus=false -- pnpm prod`, then `rex block close <old-block>`. Wait for `Local:`.
-   - If no `prod` tab exists, stop and ask the user. Do not start a server elsewhere.
-   - The `prod` server serves the main checkout. For a fix in a sibling worktree, apply the change in the served checkout only while capturing, then restore it, or ask the user which server to use.
-2. **Attach the browser.** Use the repo's `dash-browser-verify` skill with `SEED_ORIGIN=https://dash.cloudflare.com` and `DASH_BASE=https://localhost:7445`. It needs the debug Chrome on port 9222 (`.opencode/skills/dash-browser-verify/scripts/launch-chrome.sh https://dash.cloudflare.com`). The user logs in by SSO once in that window. Ask them to, then confirm with `curl -s http://127.0.0.1:9222/json/version`.
+1. **Find the server.** In a pi session started inside the worktree, the server is already started and `$DASH_BASE` holds its URL. Otherwise run `stratus-prod <worktree>` (it starts the server or reports the running one) and `export DASH_BASE=$(stratus-prod --url <worktree>)`. Then `rex window ls -s "$REX_SESSION" --json`, take the window labelled `prod:<worktree-basename>`, and `rex capture -b <block> --trim`. It must show `Local: $DASH_BASE/` with no `Build error` after it.
+   - A `Build error` / `UNLOADABLE_DEPENDENCY` after a branch switch means a stale module graph. Restart it: `stratus-prod --stop <worktree> && stratus-prod <worktree>`, then wait for `Local:`.
+   - If `stratus-prod` refuses (no `node_modules`, port taken, server cap), stop and ask the user. Do not start a server another way, and do not borrow another worktree's port: that agent's branch is what it serves.
+2. **Attach the browser.** Use the repo's `dash-browser-verify` skill with `SEED_ORIGIN=https://dash.cloudflare.com` and `DASH_BASE=$DASH_BASE`. It needs the debug Chrome on port 9222 (`.opencode/skills/dash-browser-verify/scripts/launch-chrome.sh https://dash.cloudflare.com`). The user logs in by SSO once in that window. Ask them to, then confirm with `curl -s http://127.0.0.1:9222/json/version`.
 3. **Pick test data in Burrito Bot.** Do all testing in the **Burrito Bot** account. The login is `Administrator Read Only` there, so creating resources fails with `403`: choose an existing resource whose visible values are clearly test data (for example, Worker `test-metrics-export-140826-worker-a` with `E2E_VERSION = v1`). Inspect values through the API before choosing, and crop to the changed region so unrelated names stay out of frame. Never capture account IDs, customer data, or real emails. If no suitable resource exists, add in-app MSW handlers (dash-browser-verify Tier 2) and keep them out of the commit.
 4. **Capture after, then before** with [`scripts/capture-local.cjs`](scripts/capture-local.cjs) (usage is in its header comment). It seeds the session onto localhost, resolves Burrito Bot by name, crops to the target region, and toggles dark mode client-side so the user's saved Appearance preference never changes. It prints the target's `class` for each capture: check it to confirm which code rendered.
    - **After**: run with the branch as committed.
@@ -69,7 +68,7 @@ Capture MR screenshots **only from the running local Dash server in the Rex tab 
 5. **Check.** View every PNG with `read`. Before must show the bug, after must not, and no frame may show a login page, spinner, or real data.
 6. **Upload** each PNG with [`scripts/upload-to-gitlab.sh`](scripts/upload-to-gitlab.sh). It prints the markdown link.
 
-Done when uploaded before/after links exist for each touched state, in dark and light, each captured from `https://localhost:7445` and visually checked.
+Done when uploaded before/after links exist for each touched state, in dark and light, each captured from this worktree's `$DASH_BASE` and visually checked.
 
 ### No UI: reproducible proof
 
@@ -92,7 +91,7 @@ Follow the `pr` skill's template, with these DESENG conventions from recent merg
 
 - **Context**: Jira link, the trigger (Sentry/Chat/parent MR), the introducing commit and MR, the Kumo gap if any, and what is out of scope.
 - **How to test**: where the change lives in the UI (localhost URL and the sidebar path to reach it), numbered steps, and the automated test that covers it.
-- **Screenshots & Videos**: for UI proof, state that the screenshots come from the local `pnpm prod` build at `localhost:7445` (before = `staging` code, after = this branch), using synthetic data.
+- **Screenshots & Videos**: for UI proof, state that the screenshots come from the local `pnpm prod` build of this branch (`localhost:<port>`) (before = `staging` code, after = this branch), using synthetic data.
 - Reviewers: suggest `mrothenberg` (reviewer on most DESENG MRs) and ask before adding. To ask code-owner teams for review, use `mr-review-rooms`.
 
 Then add the MR URL as a comment on the Jira ticket.
