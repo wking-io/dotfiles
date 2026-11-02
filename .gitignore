@@ -61,6 +61,9 @@ home/.pi/agent/extensions/**/node_modules/
 !home/.pi/agent/extensions/
 !home/.pi/agent/extensions/**
 !home/.pi/agent/APPEND_SYSTEM.md
+!home/.pi/agent/AGENTS.md
+!home/.pi/agent/prompts/
+!home/.pi/agent/prompts/*.md
 
 
 # Karabiner-Elements writes backups next to karabiner.json

@@ -1,0 +1,108 @@
+---
+name: daily-retro
+description: End-of-day retro over the day's pi sessions. Mines prompts, corrections, tool errors, and skill usage; verifies earlier fixes; proposes and applies improvements to prompts, skills, AGENTS.md, and tools. Use when the user says "retro", "review today", or "end of day review".
+argument-hint: "[YYYY-MM-DD | --days N | --all]"
+---
+
+# Daily retro
+
+A _retro_ turns the day's sessions into a few concrete changes that make
+tomorrow's sessions need fewer turns, corrections, and failed tool calls. It is a
+loop: each run also checks whether earlier changes worked and tunes itself.
+
+## State
+
+All retro state lives in `RETRO_HOME` (default `~/.pi/agent/retro/`, local
+only, because it quotes work content):
+
+- `backlog.md`: every improvement ever proposed, with status. The single
+  source of truth for what was tried. Format is in that file's header.
+- `metrics.jsonl`: one line of daily metrics, written by the digest script.
+- `reports/YYYY-MM-DD.md`: one report per run.
+
+Changes themselves live in the dotfiles repo (`~/.dotfiles`), so every
+applied improvement is a commit:
+
+| Target | Path |
+|---|---|
+| Global agent rules | `~/.dotfiles/home/.pi/agent/AGENTS.md` |
+| Skills | `~/.dotfiles/home/.agents/skills/<name>/` |
+| Prompt templates (`/name` commands) | `~/.dotfiles/home/.pi/agent/prompts/<name>.md` |
+| Extensions and guards | `~/.dotfiles/home/.pi/agent/extensions/` |
+| Shell helpers | `~/.dotfiles/home/.config/fish/functions/` |
+| Team repos (stratus, kumo) | propose only: draft the text, the user decides |
+
+Read `~/.dotfiles/AGENTS.md` before editing dotfiles. Load `writing-for-agents`
+before editing a skill or AGENTS.md.
+
+## Steps
+
+1. **Digest.** Run the script for the requested window (default today):
+
+   ```sh
+   python3 <skill-dir>/scripts/digest.py --record ${ARGS:-}  > /tmp/retro-digest.md
+   ```
+
+   Read the whole digest. Done when you have read every section; if it is
+   large, read it in chunks rather than sampling.
+
+2. **Load memory.** Read `backlog.md` and the last 7 lines of `metrics.jsonl`.
+   Done when you know every item that is `applied` (needs verifying) and
+   every item that is `rejected` (never re-propose it unless the evidence is
+   new and you say so).
+
+3. **Verify applied items.** For each `applied` item, check its _watch_
+   signal against today's digest (did the friction recur? was the new skill or
+   template used?). Update its status: `verified` after 3 active days without
+   recurrence, `regressed` if it recurred (note the session and why), else
+   leave `applied` and append today's observation. Done when every applied
+   item has a dated observation line.
+
+4. **Find friction.** Work through every lens in
+   [`references/lenses.md`](references/lenses.md) against the digest. For any
+   signal you can't judge from the digest alone, open the session file it
+   names and read around the timestamp. Record each finding with evidence
+   (session name or file, time, quote or error). Done when every lens has
+   either findings or an explicit "nothing today".
+
+5. **Propose.** Turn findings into at most 5 new backlog items, ranked by
+   _leverage_: (how often it recurs × turns or minutes it costs) ÷ effort.
+   Merge with an existing item when it is the same root cause; bump its
+   count instead of adding a duplicate. Each item names the smallest change
+   that removes the friction, its target path, and a watch signal the
+   digest can observe. Done when each new item has all fields from the
+   backlog format.
+
+6. **Report.** Write `reports/YYYY-MM-DD.md`: metrics vs the 7-day trend,
+   verification results, ranked proposals, and a short "what went well"
+   (patterns worth keeping). Then show the user the proposals as a numbered
+   list with one line each and ask which to apply. Done when the user has
+   answered (`all`, numbers, or `none`).
+
+7. **Apply.** For each approved item, make the change at its target path,
+   test what is testable (run the script, `/reload`-able syntax, extension
+   tests in `~/.dotfiles/home/.pi` via `npm run check`), and commit in
+   `~/.dotfiles` with `Retro: <summary>`. Push only when the user asks. Mark
+   items `applied` with the commit sha and date; mark declined ones
+   `rejected` with the user's reason. Large changes (a new extension, team
+   repo work) go to a background tab via `spawn-tangent` instead. Done when
+   every proposal has a final status in `backlog.md`.
+
+8. **Retro the retro.** Note where this run was slow or blind: a heuristic
+   in `digest.py` that flagged noise or missed a real correction, a lens that
+   found nothing for a week, a step you had to improvise. Fix the script or
+   lenses directly (they are in this skill's directory), log the change as a
+   backlog item with target `daily-retro`, and commit. Done when you have
+   either made one such fix or written "no retro changes" in the report.
+
+## Guardrails
+
+- Evidence over impressions: every proposal cites at least one session and
+  timestamp. One-off annoyances wait until they recur, unless they are a
+  broken tool.
+- Prefer the smallest durable change: a sharper skill description before a new
+  skill, a prompt template before a skill, a rule in AGENTS.md before an
+  extension.
+- Prune as well as add. A rule that never fires or a skill nobody loads for
+  two weeks is a candidate for removal; propose that too.
+- Quote secrets and customer data only as redacted placeholders in reports.

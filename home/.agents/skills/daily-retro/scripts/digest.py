@@ -1,0 +1,258 @@
+#!/usr/bin/env python3
+"""Build a daily-retro digest from pi session logs.
+
+Reads ~/.pi/agent/sessions/**/*.jsonl, keeps entries whose timestamp falls in
+the requested local-time window, dedupes entries shared by forked/resumed
+sessions (same entry id), and prints a Markdown digest of prompts, tool
+errors, friction signals, and skill usage. With --record it also appends one
+metrics line per day to $RETRO_HOME/metrics.jsonl.
+
+Usage:
+  digest.py                     # today (local time)
+  digest.py --date 2026-10-30   # one local day
+  digest.py --all               # whole history (baseline)
+  digest.py --record            # also append metrics.jsonl
+"""
+from __future__ import annotations
+
+import argparse
+import collections
+import datetime as dt
+import glob
+import json
+import os
+import re
+import sys
+
+HOME = os.path.expanduser("~")
+SESSIONS = os.path.join(HOME, ".pi/agent/sessions")
+SKILL_DIRS = [os.path.join(HOME, ".agents/skills"), os.path.join(HOME, ".pi/agent/skills")]
+RETRO_HOME = os.environ.get("RETRO_HOME", os.path.join(HOME, ".pi/agent/retro"))
+
+# User prompts that push back on the agent. Heuristic: the retro agent reads
+# each hit in context and discards false positives.
+CORRECTION = re.compile(
+    r"^(no\b|nope|wait\b|actually\b|stop\b|hmm+|that('s| is) (wrong|not)|this (should|is wrong)|"
+    r"try again|still (broken|failing|not)|why (did|are|is) you)|"
+    r"\b(doesn't exist|didn't work|not what i|i said|you missed|you forgot|instead of|"
+    r"how sure are you|do you have proof|did you (actually|find a real)|is it working)\b",
+    re.I,
+)
+# Machine-generated user turns (compaction resumes, tangent briefs, steers).
+SYNTHETIC = re.compile(r"^(Compaction has just completed|<file name=|Read /tmp/|Read the attached)", re.I)
+STOP = set("a an the to and or of for in on it is this that be we can you i me my our with as at do make "
+           "please let's lets let us up so if any all from by are was have has just now okay ok go ahead".split())
+
+
+def parse_ts(s: str) -> dt.datetime:
+    return dt.datetime.fromisoformat(s.replace("Z", "+00:00")).astimezone()
+
+
+def text_of(content) -> str:
+    if isinstance(content, str):
+        return content
+    return " ".join(c.get("text", "") for c in content or [] if c.get("type") == "text")
+
+
+def norm_words(t: str) -> frozenset:
+    return frozenset(w for w in re.findall(r"[a-z0-9]+", t.lower()) if w not in STOP and not w.isdigit())
+
+
+def norm_error(t: str) -> str:
+    t = re.sub(r"/Users/[^\s'\"]+", "<path>", t)
+    t = re.sub(r"\b[0-9a-f]{7,}\b", "<sha>", t)
+    t = re.sub(r"\d+", "N", t)
+    return " ".join(t.split())[:160]
+
+
+def installed_skills() -> list[str]:
+    names = set()
+    for d in SKILL_DIRS:
+        for p in glob.glob(os.path.join(d, "*/SKILL.md")):
+            names.add(os.path.basename(os.path.dirname(p)))
+    return sorted(names)
+
+
+def window(args) -> tuple[dt.datetime, dt.datetime, str]:
+    tz = dt.datetime.now().astimezone().tzinfo
+    if args.all:
+        return dt.datetime.min.replace(tzinfo=tz), dt.datetime.max.replace(tzinfo=tz), "all-time"
+    day = dt.date.fromisoformat(args.date) if args.date else dt.date.today()
+    start = dt.datetime.combine(day, dt.time.min, tz)
+    days = args.days or 1
+    return start, start + dt.timedelta(days=days), day.isoformat() + (f"+{days}d" if days > 1 else "")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--date")
+    ap.add_argument("--days", type=int)
+    ap.add_argument("--all", action="store_true")
+    ap.add_argument("--record", action="store_true")
+    ap.add_argument("--exclude", default=os.environ.get("PI_SESSION_ID", ""), help="session id to skip (default: current)")
+    ap.add_argument("--max-prompt", type=int, default=700)
+    args = ap.parse_args()
+    start, end, label = window(args)
+
+    seen: set[str] = set()
+    sessions = []
+    for f in sorted(glob.glob(os.path.join(SESSIONS, "*/*.jsonl")), key=os.path.basename):
+        if args.exclude and args.exclude in f:
+            continue
+        try:
+            ents = [json.loads(l) for l in open(f) if l.strip()]
+        except Exception as e:  # corrupt log: report, keep going
+            print(f"<!-- skipped {f}: {e} -->", file=sys.stderr)
+            continue
+        if any(e.get("type") == "session_info" and str(e.get("name", "")).startswith("retro-") for e in ents):
+            continue  # the retro's own sessions (see retro.fish) are not work to review
+        head = ents[0] if ents else {}
+        s = {
+            "file": f, "cwd": head.get("cwd", "?"), "name": None, "prompts": [], "errors": [],
+            "tools": collections.Counter(), "skills": collections.Counter(), "compactions": 0,
+            "first": None, "last": None, "blocked": [], "slow": [],
+        }
+        calls = {}
+        for e in ents:
+            if e.get("type") == "session_info" and e.get("name"):
+                s["name"] = e["name"]
+            eid, ts = e.get("id"), e.get("timestamp")
+            if not eid or not ts:
+                continue
+            if eid in seen:
+                # shared with a parent session; still index tool calls so results resolve
+                if e.get("type") == "message" and e["message"].get("role") == "assistant":
+                    for c in e["message"].get("content", []):
+                        if c.get("type") == "toolCall":
+                            calls[c["id"]] = c
+                continue
+            t = parse_ts(ts)
+            if not (start <= t < end):
+                continue
+            seen.add(eid)
+            s["first"] = s["first"] or t
+            s["last"] = t
+            if e["type"] == "compaction":
+                s["compactions"] += 1
+            if e["type"] != "message":
+                continue
+            m = e["message"]
+            role = m.get("role")
+            if role == "user":
+                s["prompts"].append((t, text_of(m.get("content")).strip()))
+            elif role == "assistant":
+                for c in m.get("content", []):
+                    if c.get("type") != "toolCall":
+                        continue
+                    calls[c["id"]] = c
+                    s["tools"][c["name"]] += 1
+                    a = c.get("arguments", {})
+                    p = a.get("path", "") if c["name"] == "read" else ""
+                    blob = p or a.get("command", "")
+                    for sk in re.findall(r"skills/([a-z0-9-]+)/SKILL\.md", blob):
+                        s["skills"][sk] += 1
+            elif role == "toolResult":
+                out = text_of(m.get("content"))
+                c = calls.get(m.get("toolCallId"), {})
+                arg = json.dumps(c.get("arguments", {}))[:200]
+                if "BLOCKED:" in out[:300]:
+                    s["blocked"].append(out[:200].replace("\n", " "))
+                if m.get("isError"):
+                    s["errors"].append((m.get("toolName"), arg, out[:300].replace("\n", " ")))
+        for _, p in s["prompts"]:
+            for sk in re.findall(r"/skill:([a-z0-9-]+)", p):
+                s["skills"][sk] += 1
+        if s["first"]:
+            sessions.append(s)
+
+    out = []
+    w = out.append
+    prompts = [(s, t, p) for s in sessions for t, p in s["prompts"]]
+    human = [(s, t, p) for s, t, p in prompts if not SYNTHETIC.match(p)]
+    corrections = [(s, t, p) for s, t, p in human if CORRECTION.search(p[:200])]
+    errs = [(s, *e) for s in sessions for e in s["errors"]]
+    tools = sum((s["tools"] for s in sessions), collections.Counter())
+    skills = sum((s["skills"] for s in sessions), collections.Counter())
+    metrics = {
+        "date": label, "sessions": len(sessions), "human_prompts": len(human),
+        "synthetic_prompts": len(prompts) - len(human), "corrections": len(corrections),
+        "tool_calls": sum(tools.values()), "tool_errors": len(errs),
+        "error_rate": round(len(errs) / max(1, sum(tools.values())), 4),
+        "blocked": sum(len(s["blocked"]) for s in sessions),
+        "compactions": sum(s["compactions"] for s in sessions),
+        "skills_loaded": dict(skills),
+    }
+
+    w(f"# Daily retro digest: {label}\n")
+    w("## Metrics\n```json\n" + json.dumps(metrics, indent=1) + "\n```\n")
+
+    w("## Friction signals\n")
+    w("### Correction-like prompts (verify each; heuristic)\n")
+    for s, t, p in corrections:
+        w(f"- [{t:%H:%M}] ({s['name'] or os.path.basename(s['cwd'])}) {p[:300]!r}")
+    w("\n### Tool error clusters\n")
+    clusters = collections.defaultdict(list)
+    for s, tool, arg, msg in errs:
+        clusters[(tool, norm_error(msg))].append((s, arg))
+    ranked = sorted(clusters.items(), key=lambda kv: -len(kv[1]))
+    singles = [kv for kv in ranked if len(kv[1]) == 1]
+    for (tool, msg), hits in [kv for kv in ranked if len(kv[1]) > 1] + singles[:12]:
+        w(f"- **{len(hits)}x {tool}**: `{msg}`\n  - e.g. `{hits[0][1][:160]}`")
+    if len(singles) > 12:
+        w(f"- …{len(singles) - 12} more one-off errors (mostly non-zero exits from grep/ls probes)")
+    blocked = collections.Counter(norm_error(b) for s in sessions for b in s["blocked"])
+    if blocked:
+        w("\n### Guard blocks (extensions returning BLOCKED)\n")
+        for b, n in blocked.most_common():
+            w(f"- {n}x `{b}`")
+
+    w("\n### Repeated asks across sessions (candidate skills / prompt templates)\n")
+    groups: list[list] = []
+    for s, t, p in human:
+        ws = norm_words(p[:300])
+        if len(ws) < 2:
+            continue
+        for g in groups:
+            gw = g[0][3]
+            if len(ws & gw) / len(ws | gw) >= 0.5:
+                g.append((s, t, p, ws))
+                break
+        else:
+            groups.append([(s, t, p, ws)])
+    for g in sorted(groups, key=len, reverse=True):
+        if len({id(x[0]) for x in g}) < 2:
+            continue
+        w(f"- {len(g)}x across {len({id(x[0]) for x in g})} sessions: " + " | ".join(repr(x[2][:90]) for x in g[:4]))
+
+    w("\n## Skill usage\n")
+    inst = installed_skills()
+    w("| skill | loads |\n|---|---|")
+    for sk in inst:
+        w(f"| {sk} | {skills.get(sk, 0)} |")
+    w("\nTool calls: " + ", ".join(f"{k}={v}" for k, v in tools.most_common()))
+
+    w("\n## Sessions\n")
+    for s in sessions:
+        dur = (s["last"] - s["first"]).total_seconds() / 60
+        title = s["name"] or "(unnamed)"
+        w(f"### {s['first']:%m-%d %H:%M} {title} — `{s['cwd'].replace(HOME, '~')}`")
+        w(f"{dur:.0f} min, {sum(s['tools'].values())} tool calls, {len(s['errors'])} errors, "
+          f"{s['compactions']} compactions, skills: {dict(s['skills']) or '-'}  \n`{s['file'].replace(HOME, '~')}`\n")
+        for t, p in s["prompts"]:
+            p1 = " ⏎ ".join(p.split("\n"))
+            lim = 240 if SYNTHETIC.match(p) else args.max_prompt
+            w(f"- [{t:%H:%M}] {p1[:lim]}{'…' if len(p1) > lim else ''}")
+        w("")
+
+    print("\n".join(out))
+    if args.record and not args.all:
+        os.makedirs(RETRO_HOME, exist_ok=True)
+        path = os.path.join(RETRO_HOME, "metrics.jsonl")
+        lines = [l for l in open(path)] if os.path.exists(path) else []
+        lines = [l for l in lines if json.loads(l).get("date") != label]  # rerun replaces the day
+        lines.append(json.dumps(metrics) + "\n")
+        open(path, "w").writelines(sorted(lines, key=lambda l: json.loads(l)["date"]))
+
+
+if __name__ == "__main__":
+    main()
