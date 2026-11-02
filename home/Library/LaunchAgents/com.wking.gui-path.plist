@@ -7,8 +7,14 @@
   fail with "No supported package manager found".
   The order mirrors the fish setup: Vite+ shims (pnpm, node, npm), pnpm
   globals, ~/.local/bin, then Homebrew and the system default.
-  Runs at login; apps already open keep their old PATH until relaunched.
-  Check: launchctl getenv PATH
+  PNPM_CONFIG_STRICT_DEP_BUILDS=false: pnpm 12 fails installs whose
+  dependencies have unapproved build scripts (ERR_PNPM_IGNORED_BUILDS), and
+  Tinker's generated projects can't approve esbuild. With this, pnpm skips the
+  scripts with a warning instead (esbuild still works through its native
+  @esbuild/* package). Set here, not in pnpm's global config, so terminals and
+  Stratus keep failing on unapproved builds.
+  Runs at login; apps already open keep their old env until relaunched.
+  Check: launchctl getenv PATH; launchctl getenv PNPM_CONFIG_STRICT_DEP_BUILDS
 -->
 <plist version="1.0">
 <dict>
@@ -18,7 +24,7 @@
 	<array>
 		<string>/bin/bash</string>
 		<string>-c</string>
-		<string>launchctl setenv PATH "$HOME/.local/share/vite-plus/bin:$HOME/Library/pnpm/bin:$HOME/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"</string>
+		<string>launchctl setenv PATH "$HOME/.local/share/vite-plus/bin:$HOME/Library/pnpm/bin:$HOME/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" &amp;&amp; launchctl setenv PNPM_CONFIG_STRICT_DEP_BUILDS false</string>
 	</array>
 	<key>RunAtLoad</key>
 	<true/>
