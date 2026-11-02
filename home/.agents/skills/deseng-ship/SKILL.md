@@ -1,0 +1,98 @@
+---
+name: deseng-ship
+description: Ship a finished Stratus fix as a DESENG Jira ticket, branch, commit, and merge request with before/after screenshots or, without UI changes, reproducible proof. Use when the user says "make a jira and MR", "make an MR for this", or "ticket and MR", including in tangent tabs.
+argument-hint: "[extra context, e.g. Sentry issue or chat thread]"
+---
+
+# DESENG ship: fix → ticket → MR
+
+Start from a fix in the current Stratus worktree. Stratus repo skills own the
+generic mechanics: load `jira`, `branch`, `commit`, `pr`, and `repo-validation`
+from `.opencode/skills/` when their phase starts, and follow them unless this
+file overrides them. If the work is an Eir run (it has a run ID under `.eir/`),
+use Eir's `fix` and `eir_publish` flow instead of this skill.
+
+Use **synthetic data** in all artifacts. Describe real emails, account names,
+and hostnames; never attach them.
+
+## 1. Confirm the fix
+
+Run `repo-validation` on the touched files: the owning test runner plus
+`oxfmt --check` and `pnpm lint:oxlint`. Decide the **proof mode**:
+
+- **UI**: anything a user can see changes, including copy, layout, or states. Capture screenshots (phase 4).
+- **No UI**: make a test that fails on `origin/staging` and passes on the branch. Save both runs' output. When the trigger is a Sentry issue, also record the event evidence (issue ID, events/users, the stack frame the fix addresses).
+
+Done when the checks are clean and the proof mode is chosen.
+
+## 2. Ticket
+
+Follow the `jira` skill with these DESENG defaults, which match recent team tickets:
+
+- Project `DESENG`, type `Task`, priority `P4 Normal`, assignee = current user, no epic, no sprint.
+- Summary: imperative and user-visible ("Remove gray background from Worker variable names").
+- Description in Jira wiki markup: `h2. Context` (the trigger: Chat `[Thread|url]`, Sentry issue link with events/users, or the parent MR), `h2. Cause`, `h2. Scope`, `h2. Out of scope` (follow-ups, product questions).
+
+Done when the API returns a `DESENG-####` key.
+
+## 3. Branch and commit
+
+- Branch `<git-email-user>/DESENG-####` from `origin/staging`. Carry the fix over with `git checkout -b <branch> origin/staging`.
+- Stage **only the files you changed**. The worktree often has unrelated edits; leave them unstaged.
+- Commit per the `commit` skill: `fix(DESENG-####): <imperative summary>`, a short body with the cause, then the `get-co-authors` trailers.
+- `git push -u origin <branch>`. pnpm `401`/`ERR_PNPM_META_FETCH_FAIL` noise from the hook's auto-install is unrelated; the push is fine when git prints `[new branch]`.
+
+Done when the branch exists on `origin` with exactly the fix commit.
+
+## 4. Proof
+
+### UI: before/after screenshots
+
+Capture MR screenshots **only from the running local Dash server in the Rex tab labelled `prod`** (`pnpm prod` → `https://localhost:7445`, local build proxied to production data). Simulated renders, preview environments, and production itself are out of bounds for MR screenshots.
+
+1. **Find the server.** `rex window ls -s "$REX_SESSION" --json`, take the window labelled `prod`, and `rex capture -b <block> --trim`. It must show `Local: https://localhost:7445/` with no `Build error` after it.
+   - A `Build error` / `UNLOADABLE_DEPENDENCY` after a branch switch means a stale module graph. Restart it in the same tab. If the pane runs `pnpm prod` directly (no shell underneath), Ctrl-C closes the pane. Run `rex split -b <block> --split=below -c <repo> --label prod --keep-open --focus=false -- pnpm prod`, then `rex block close <old-block>`. Wait for `Local:`.
+   - If no `prod` tab exists, stop and ask the user. Do not start a server elsewhere.
+   - The `prod` server serves the main checkout. For a fix in a sibling worktree, apply the change in the served checkout only while capturing, then restore it, or ask the user which server to use.
+2. **Attach the browser.** Use the repo's `dash-browser-verify` skill with `SEED_ORIGIN=https://dash.cloudflare.com` and `DASH_BASE=https://localhost:7445`. It needs the debug Chrome on port 9222 (`.opencode/skills/dash-browser-verify/scripts/launch-chrome.sh https://dash.cloudflare.com`). The user logs in by SSO once in that window. Ask them to, then confirm with `curl -s http://127.0.0.1:9222/json/version`.
+3. **Pick test data in Burrito Bot.** Do all testing in the **Burrito Bot** account. The login is `Administrator Read Only` there, so creating resources fails with `403`: choose an existing resource whose visible values are clearly test data (for example, Worker `test-metrics-export-140826-worker-a` with `E2E_VERSION = v1`). Inspect values through the API before choosing, and crop to the changed region so unrelated names stay out of frame. Never capture account IDs, customer data, or real emails. If no suitable resource exists, add in-app MSW handlers (dash-browser-verify Tier 2) and keep them out of the commit.
+4. **Capture after, then before** with [`scripts/capture-local.cjs`](scripts/capture-local.cjs) (usage is in its header comment). It seeds the session onto localhost, resolves Burrito Bot by name, crops to the target region, and toggles dark mode client-side so the user's saved Appearance preference never changes. It prints the target's `class` for each capture: check it to confirm which code rendered.
+   - **After**: run with the branch as committed.
+   - **Before**: write the base version over the file with `git show origin/staging:<fix-file> > <fix-file>`, wait about 10 s for Vite to rebuild, capture, then `git checkout -- <fix-file>`. Confirm `git status` is clean for that file. (`git stash` is shared across worktrees; leave it alone.)
+   - Every state the fix touches gets a pair (each message, each error variant), not only the first one.
+5. **Check.** View every PNG with `read`. Before must show the bug, after must not, and no frame may show a login page, spinner, or real data.
+6. **Upload** each PNG with [`scripts/upload-to-gitlab.sh`](scripts/upload-to-gitlab.sh). It prints the markdown link.
+
+Done when uploaded before/after links exist for each touched state, in dark and light, each captured from `https://localhost:7445` and visually checked.
+
+### No UI: reproducible proof
+
+Done when the MR can show the failing-then-passing test run (command plus the relevant output lines), and, for Sentry-triggered fixes, the event evidence the test reproduces.
+
+## 5. Merge request
+
+Follow the `pr` skill's template, with these DESENG conventions from recent merged MRs:
+
+- Title `DESENG-#### | <imperative summary>`. Use `--remove-source-branch --squash-before-merge --yes`, and add the `/label ~made-with-ai` line.
+- **Concise**: a reviewer reads the description in under a minute. What changed and why in 2–4 sentences, then the proof. Write each section for the final scope. When scope changes later, rewrite the description; never append a postscript.
+- **Proof**: the Before/After table (UI), or the failing/passing test output plus event evidence (no UI):
+
+  ```markdown
+  | | Before | After |
+  | --- | --- | --- |
+  | Dark | ![..](/uploads/..) | ![..](/uploads/..) |
+  | Light | ![..](/uploads/..) | ![..](/uploads/..) |
+  ```
+
+- **Context**: Jira link, the trigger (Sentry/Chat/parent MR), the introducing commit and MR, the Kumo gap if any, and what is out of scope.
+- **How to test**: where the change lives in the UI (localhost URL and the sidebar path to reach it), numbered steps, and the automated test that covers it.
+- **Screenshots & Videos**: for UI proof, state that the screenshots come from the local `pnpm prod` build at `localhost:7445` (before = `staging` code, after = this branch), using synthetic data.
+- Reviewers: suggest `mrothenberg` (reviewer on most DESENG MRs) and ask before adding. To ask code-owner teams for review, use `mr-review-rooms`.
+
+Then add the MR URL as a comment on the Jira ticket.
+
+Done when the MR URL is returned, its title, labels, and squash settings are verified with `glab api projects/5762/merge_requests/<iid>`, and the Jira comment exists.
+
+## 6. Report
+
+Reply with the ticket, MR link, the localhost URL and sidebar path for the change, how to test it, and any follow-ups. Spin follow-ups off with `spawn-tangent` only when the user asks.
