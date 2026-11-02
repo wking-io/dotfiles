@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
@@ -809,4 +809,53 @@ test("detects high-confidence bash mutations of the global policy", () => {
 		findsCloudflarePolicyMutation(`cp ${policyPath} /tmp/policy.backup.json`, cwd),
 		false,
 	);
+});
+
+// Regression cases replayed from real agent sessions (2026-10-28..11-01): ordinary dev commands
+// that were blocked because a path or MR text contained "deploy", `cd ~/...` was not expanded,
+// or `pnpm --filter x exec` was read as a package script.
+test("leaves ordinary commands alone when paths or prose mention deploy", () => {
+	const cwd = makeJsonWorkerProject();
+	const policy = makePolicy({});
+	for (const command of [
+		"cd ../stratus-sentry-deploy-grouping && FILES=$(git diff --name-only) && pnpm exec oxfmt $FILES",
+		"D=src/pages/flows/DeployToCloudflare && pnpm lint:oxlint $D/deploy/Errors.ts",
+		"pnpm --filter @cloudflare/app-dash exec vitest run flows/DeployToCloudflare/x.test.ts",
+		"T=${TMPDIR:-/tmp}\ncat > $T/brief.md <<'EOF'\nThe deploy flow throws; we never run wrangler deploy here.\nEOF\necho done",
+		"cat <<'EOF' > /tmp/mr.md\nFixes the Deploy to Cloudflare flow.\nEOF",
+		"git worktree add ../new-tree -b x origin/staging && cd ../new-tree && pnpm install",
+	])
+		assert.equal(decide(command, cwd, policy)._tag, "unrelated", command);
+});
+
+test("expands ~ in cd before resolving package scripts", () => {
+	const project = mkdtempSync(join(homedir(), ".cloudflare-guard-test-"));
+	try {
+		writeFileSync(
+			join(project, "package.json"),
+			JSON.stringify({ scripts: { check: "tsc --noEmit", ship: "wrangler deploy" } }),
+		);
+		const relative = `~/${project.slice(homedir().length + 1)}`;
+		const policy = makePolicy({});
+		assert.equal(decide(`cd ${relative} && pnpm check`, tmpdir(), policy)._tag, "unrelated");
+		assert.equal(decide(`cd ${relative} && pnpm install`, tmpdir(), policy)._tag, "unrelated");
+		assert.equal(decide(`cd ${relative} && pnpm ship`, tmpdir(), policy)._tag, "block");
+	} finally {
+		rmSync(project, { recursive: true, force: true });
+	}
+});
+
+test("still fails closed for deployments hidden by the same relaxations", () => {
+	const cwd = makeJsonWorkerProject();
+	const policy = makePolicy({});
+	for (const command of [
+		"cat <<'EOF' | bash\nwrangler deploy\nEOF",
+		"bash <<'EOF'\nwrangler deploy\nEOF",
+		"T=deploy; pnpm run $T",
+		"pnpm --filter example exec wrangler deploy",
+		"cd /nonexistent-dir && pnpm run deploy",
+		"pnpm run predeploy extra-arg",
+		"wrangler deploy",
+	])
+		assert.equal(decide(command, cwd, policy)._tag, "block", command);
 });

@@ -402,6 +402,66 @@ function mentionsCloudflareDeployment(command: string): boolean {
 	);
 }
 
+/**
+ * "deploy"/"destroy" as its own shell word (`pnpm deploy`, `TASK=deploy`, `deploy:prod`), not as
+ * part of a path or hyphenated name such as `stratus-sentry-deploy-grouping` or `DeployToCloudflare/`.
+ */
+const STANDALONE_DEPLOY_WORD = /(?<![\w/.-])(?:deploy|destroy)(?![\w/.-])/i;
+
+/** Heredoc consumers that treat the body as text (MR descriptions, notes), never as commands. */
+const TEXT_HEREDOC_CONSUMERS = new Set(["cat", "tee", "git", "glab", "gh", "jq", "wc", "grep", "rg"]);
+
+/** Drops heredoc bodies fed to text-only consumers, so prose about deploys is not read as a deploy. */
+export function withoutTextHeredocBodies(command: string): string {
+	const lines = command.split("\n");
+	const kept: string[] = [];
+	for (let index = 0; index < lines.length; index += 1) {
+		const line = lines[index] ?? "";
+		kept.push(line);
+		const heredoc = line.match(/^(.*?)<<-?\s*(['"]?)([A-Za-z_]\w*)\2(.*)$/);
+		if (heredoc === null) continue;
+		// `cat <<EOF | bash` feeds the body to a shell: keep it.
+		if (/[|`]|\$\(/.test(heredoc[4] ?? "")) continue;
+		const segment = (heredoc[1] ?? "").split(/&&|\|\||;|\|/).at(-1) ?? "";
+		const words = segment.trim().split(/\s+/).filter((word) => !/^[A-Za-z_]\w*=/.test(word));
+		if (!TEXT_HEREDOC_CONSUMERS.has(executableName(words[0] ?? ""))) continue;
+		const delimiter = heredoc[3];
+		while (index + 1 < lines.length && (lines[index + 1] ?? "").trim() !== delimiter) index += 1;
+	}
+	return kept.join("\n");
+}
+
+/** Conservative deployment hint for commands the tokenizer cannot resolve statically. */
+function mentionsPossibleDeployment(command: string): boolean {
+	const code = withoutTextHeredocBodies(command);
+	return mentionsCloudflareDeployment(code) || STANDALONE_DEPLOY_WORD.test(code);
+}
+
+/** Expands a leading `~` the way the shell does for unquoted `cd ~/path` and `--dir ~/path`. */
+function expandHomePath(path: string): string {
+	if (path === "~") return homedir();
+	return path.startsWith("~/") ? join(homedir(), path.slice(2)) : path;
+}
+
+const RUNNER_OPTIONS_WITH_VALUES = new Set([
+	"--filter",
+	"-F",
+	"--workspace",
+	"--dir",
+	"-C",
+	"--cwd",
+	"--prefix",
+]);
+
+/** Index of the first package-runner argument after leading options (`pnpm --filter x exec`). */
+function firstRunnerSubcommandIndex(tokens: readonly string[]): number {
+	let index = 1;
+	while (index < tokens.length && (tokens[index] ?? "").startsWith("-")) {
+		index += RUNNER_OPTIONS_WITH_VALUES.has(tokens[index] ?? "") ? 2 : 1;
+	}
+	return index;
+}
+
 function unwrapCloudflareCli(
 	tokens: readonly string[],
 ): { cli: "wrangler" | "cf" | "alchemy"; args: readonly string[] } | undefined {
@@ -413,8 +473,11 @@ function unwrapCloudflareCli(
 
 	let searchFrom: number | undefined;
 	if (["npx", "pnpx", "bunx", "vpx"].includes(executable)) searchFrom = 1;
-	else if (["pnpm", "npm"].includes(executable) && ["exec", "dlx"].includes(tokens[1] ?? ""))
-		searchFrom = 2;
+	else if (
+		["pnpm", "npm"].includes(executable) &&
+		["exec", "dlx"].includes(tokens[firstRunnerSubcommandIndex(tokens)] ?? "")
+	)
+		searchFrom = firstRunnerSubcommandIndex(tokens) + 1;
 	else if (executable === "yarn") searchFrom = ["exec", "dlx"].includes(tokens[1] ?? "") ? 2 : 1;
 	else if (executable === "bun" && tokens[1] === "x") searchFrom = 2;
 	else if (executable === "vp" && ["exec", "dlx"].includes(tokens[1] ?? "")) searchFrom = 2;
@@ -471,6 +534,9 @@ function parsePackageTask(
 	}
 	const args = assignment.rest.slice(1);
 	if (["exec", "dlx", "x", "wrangler", "cf", "alchemy"].includes(args[0] ?? ""))
+		return { _tag: "ok", value: undefined };
+	// `pnpm --filter pkg exec …` runs a binary, not a package script; unwrapCloudflareCli checks it.
+	if (["exec", "dlx"].includes(assignment.rest[firstRunnerSubcommandIndex(assignment.rest)] ?? ""))
 		return { _tag: "ok", value: undefined };
 	const requiresRunWord = executable === "npm" || executable === "bun";
 	const hasRunWord = args.includes("run") || args.includes("run-script");
@@ -551,7 +617,7 @@ function parsePackageTask(
 			runner: executable,
 			taskName: viteTaskSelector?.[1] ?? taskName,
 			filter,
-			packageCwd: resolve(cwd, cwdValues[0] ?? "."),
+			packageCwd: resolve(cwd, expandHomePath(cwdValues[0] ?? ".")),
 		},
 	};
 }
@@ -893,8 +959,9 @@ function resolvePackageTaskCommand(
 		if (workspacePackage._tag === "err") return workspacePackage;
 		packagePath = workspacePackage.value;
 	}
-	if (packagePath === undefined)
-		return blocked(`script resolution found no package.json from ${task.packageCwd}.`);
+	// No package.json means no script to run (or a directory this same command creates first).
+	// Deploy-like task names still fail closed in the caller.
+	if (packagePath === undefined) return { _tag: "ok", value: undefined };
 	if (task.runner === "vp" || task.runner === "vpr") {
 		const viteTask = resolveStaticViteTaskCommand(dirname(packagePath), task.taskName);
 		if (viteTask._tag === "err" || viteTask.value !== undefined) return viteTask;
@@ -1694,6 +1761,7 @@ function evaluateCloudflareDeploymentCommandWithCache(
 	cache: DeploymentEvaluationCache | undefined,
 	resolution: ScriptResolutionContext = { depth: 0, activeScripts: new Set() },
 ): CloudflareDeploymentDecision {
+	command = withoutTextHeredocBodies(command);
 	if (isAllowlistedRepositoryWorkingDirectory(options.cwd, options.policy, cache)) {
 		return {
 			_tag: "allow",
@@ -1703,7 +1771,7 @@ function evaluateCloudflareDeploymentCommandWithCache(
 
 	const tokenized = tokenizeShell(command);
 	if (tokenized._tag === "err") {
-		return mentionsCloudflareDeployment(command) || /\b(?:deploy|destroy)\b/i.test(command)
+		return mentionsPossibleDeployment(command)
 			? { _tag: "block", reason: tokenized.error.message }
 			: { _tag: "unrelated" };
 	}
@@ -1713,7 +1781,7 @@ function evaluateCloudflareDeploymentCommandWithCache(
 		shellSegments.some(
 			(segment) => segment.precedingSeparator === "|" || segment.precedingSeparator === "||",
 		) &&
-		mentionsCloudflareDeployment(command)
+		mentionsCloudflareDeployment(withoutTextHeredocBodies(command))
 	)
 		return {
 			_tag: "block",
@@ -1754,10 +1822,7 @@ function evaluateCloudflareDeploymentCommandWithCache(
 					.slice(index + 1)
 					.flatMap((remaining) => remaining.tokens)
 					.join(" ");
-				if (
-					mentionsCloudflareDeployment(remainingCommand) ||
-					/\b(?:deploy|destroy)\b/i.test(remainingCommand)
-				) {
+				if (mentionsPossibleDeployment(remainingCommand)) {
 					return {
 						_tag: "block",
 						reason: new CloudflareDeploymentBlocked(
@@ -1766,7 +1831,7 @@ function evaluateCloudflareDeploymentCommandWithCache(
 					};
 				}
 			}
-			currentCwd = resolve(currentCwd, segment[1] ?? ".");
+			currentCwd = resolve(currentCwd, expandHomePath(segment[1] ?? "."));
 			continue;
 		}
 
@@ -1774,7 +1839,7 @@ function evaluateCloudflareDeploymentCommandWithCache(
 		if (packageTask._tag === "err") {
 			if (
 				mentionsCloudflareDeployment(segment.join(" ")) ||
-				segment.some((token) => /deploy|destroy/i.test(token))
+				segment.some((token) => !token.includes("/") && /deploy|destroy/i.test(token))
 			) {
 				return { _tag: "block", reason: packageTask.error.message };
 			}
