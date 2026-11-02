@@ -39,7 +39,11 @@ CORRECTION = re.compile(
     re.I,
 )
 # Machine-generated user turns (compaction resumes, tangent briefs, steers).
-SYNTHETIC = re.compile(r"^(Compaction has just completed|<file name=|Read /tmp/|Read the attached)", re.I)
+SYNTHETIC = re.compile(
+    r"^(Compaction has just completed|<file name=|Read /tmp/|Read the attached|"
+    r"New task from the user:|Context from the parent session)",  # parent-agent steers sent via rex
+    re.I,
+)
 STOP = set("a an the to and or of for in on it is this that be we can you i me my our with as at do make "
            "please let's lets let us up so if any all from by are was have has just now okay ok go ahead".split())
 
@@ -209,7 +213,8 @@ def main() -> None:
     w("\n### Repeated asks across sessions (candidate skills / prompt templates)\n")
     groups: list[list] = []
     for s, t, p in human:
-        ws = norm_words(p[:300])
+        # Pasted screenshot paths are attachments, not asks.
+        ws = norm_words(re.sub(r"\S*(?:\\ \S*)*\.(?:png|jpe?g|gif|webp)\b", "", p[:300], flags=re.I))
         if len(ws) < 2:
             continue
         for g in groups:
@@ -235,7 +240,9 @@ def main() -> None:
     for s in sessions:
         dur = (s["last"] - s["first"]).total_seconds() / 60
         title = s["name"] or "(unnamed)"
-        w(f"### {s['first']:%m-%d %H:%M} {title} — `{s['cwd'].replace(HOME, '~')}`")
+        born = re.match(r"(\d{4}-\d{2}-\d{2})T", os.path.basename(s["file"]))
+        resumed = f" (resumed from {born.group(1)[5:]}: skills/extensions may be stale)" if born and born.group(1) < f"{s['first']:%Y-%m-%d}" else ""
+        w(f"### {s['first']:%m-%d %H:%M} {title}{resumed} — `{s['cwd'].replace(HOME, '~')}`")
         w(f"{dur:.0f} min, {sum(s['tools'].values())} tool calls, {len(s['errors'])} errors, "
           f"{s['compactions']} compactions, skills: {dict(s['skills']) or '-'}  \n`{s['file'].replace(HOME, '~')}`\n")
         for t, p in s["prompts"]:

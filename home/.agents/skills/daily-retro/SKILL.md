@@ -65,7 +65,11 @@ before editing a skill or AGENTS.md.
 4. **Find friction.** Work through every lens in
    [`references/lenses.md`](references/lenses.md) against the digest. For any
    signal you can't judge from the digest alone, open the session file it
-   names and read around the timestamp. Record each finding with evidence
+   names and read around the timestamp
+   (`python3 <skill-dir>/scripts/context.py <session-id> "<prompt text>"`). A
+   session marked "resumed from" still ran the skills and extensions from the
+   day it started, so rule out staleness before blaming a skill. Record each
+   finding with evidence
    (session name or file, time, quote or error). Done when every lens has
    either findings or an explicit "nothing today".
 
