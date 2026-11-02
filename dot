@@ -335,6 +335,7 @@ __install_bun() {
 __install_vite_plus() {
     if __command_exists vp; then
         __print_success "Vite+ is already installed"
+        __configure_vite_plus
         return 0
     fi
 
@@ -344,6 +345,24 @@ __install_vite_plus() {
     else
         __print_error "Failed to install Vite+"
         return 1
+    fi
+
+    __configure_vite_plus
+}
+
+# Vite+ shims pnpm the way Stratus uses it: inside a project, the version in
+# package.json `packageManager` wins. Outside projects there is no pin, so set
+# the same major as a default instead of floating to the newest release.
+# Global pnpm packages need $PNPM_HOME/bin on PATH (conf.d/pnpm.fish).
+VITE_PLUS_DEFAULT_PNPM="pnpm@12"
+
+__configure_vite_plus() {
+    local vp_bin="${HOME}/.local/share/vite-plus/bin/vp"
+    [[ -x "$vp_bin" ]] || { __print_warning "Vite+ is not installed; skipping defaults"; return 0; }
+    if "$vp_bin" env default "$VITE_PLUS_DEFAULT_PNPM" >/dev/null; then
+        __print_success "Vite+ default package manager set to ${VITE_PLUS_DEFAULT_PNPM}"
+    else
+        __print_warning "Could not set the Vite+ default package manager"
     fi
 }
 
