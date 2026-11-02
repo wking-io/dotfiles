@@ -36,17 +36,15 @@ test("findStratusWorktree ignores other repositories and non-git directories", (
 	assert.equal(findStratusWorktree(tmpdir(), main), undefined);
 });
 
-test("stratusProdPromptSection names the worktree URL and tab", () => {
+test("stratusProdPromptSection names the worktree URL and says how to start it", () => {
 	const section = stratusProdPromptSection({
 		worktree: "/w/stratus-feature",
 		url: "https://localhost:7450",
 		tab: "prod:stratus-feature",
-		phase: "running",
-		detail: "already running",
-		startedHere: false,
 	});
 	assert.match(section, /https:\/\/localhost:7450 \(local build of \/w\/stratus-feature/);
 	assert.match(section, /`prod:stratus-feature`/);
-	assert.match(section, /State: running — already running/);
-	assert.match(section, /Local: https:\/\/localhost:7450\//);
+	assert.match(section, /not started automatically/);
+	assert.match(section, /`stratus-prod \/w\/stratus-feature`/);
+	assert.match(section, /`stratus-prod --stop \/w\/stratus-feature`/);
 });
