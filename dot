@@ -470,6 +470,26 @@ __stow_dotfiles() {
         __print_error "Failed to stow dotfiles"
         return 1
     fi
+
+    __load_launch_agents
+}
+
+# Stow links home/Library/LaunchAgents/*.plist into ~/Library/LaunchAgents,
+# but launchd only reads them at login. Bootstrap any that are not loaded yet.
+__load_launch_agents() {
+    local plist label
+    for plist in "${HOME_DIR}"/Library/LaunchAgents/*.plist; do
+        [[ -e "$plist" ]] || continue
+        label=$(basename "$plist" .plist)
+        if launchctl print "gui/$(id -u)/${label}" >/dev/null 2>&1; then
+            continue
+        fi
+        if launchctl bootstrap "gui/$(id -u)" "${HOME}/Library/LaunchAgents/${label}.plist"; then
+            __print_success "Loaded LaunchAgent ${label}"
+        else
+            __print_warning "Could not load LaunchAgent ${label}"
+        fi
+    done
 }
 
 __generate_ssh_key() {

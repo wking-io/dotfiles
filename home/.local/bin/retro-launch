@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# retro-launch: open today's daily-retro in a background Rex tab and send a
+# macOS notification. The retro asks which proposals to apply, so it waits in
+# the tab for you instead of running headless.
+#
+# Run by the LaunchAgent ~/Library/LaunchAgents/com.wking.pi-retro.plist at
+# 15:00 local time (Central) on weekdays. Safe to run by hand: it does nothing
+# when today's retro report exists or a retro tab for today is already open.
+#
+# Usage: retro-launch [--force] [--dry-run]
+#   --force    skip the weekday and done checks
+#   --dry-run  report what would open, without opening the tab or notifying
+# Log:   ~/.local/state/pi-retro/launch.log
+set -euo pipefail
+
+# launchd starts with a bare PATH.
+export PATH="$HOME/.local/bin:$HOME/.local/share/vite-plus/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:${PATH:-}"
+REX_BUNDLED="$HOME/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex"
+rex_cli() { if command -v rex >/dev/null; then rex "$@"; else "$REX_BUNDLED" "$@"; fi; }
+
+today=$(date +%F)
+label="retro-$today"
+report="$HOME/.pi/agent/retro/reports/$today.md"
+force=
+dry_run=
+for arg in "$@"; do
+  case "$arg" in
+    --force) force=--force ;;
+    --dry-run) dry_run=1 ;;
+    *) echo "retro-launch: unknown option $arg" >&2; exit 1 ;;
+  esac
+done
+
+notify() {
+  if [ -n "$dry_run" ]; then echo "would notify: $1"; return 0; fi
+  osascript -e "display notification \"$1\" with title \"pi retro\" sound name \"Glass\"" >/dev/null 2>&1 || true
+  echo "$(date '+%F %T') $1"
+}
+
+if [ "$force" != --force ]; then
+  # A run missed while the laptop slept fires on wake; skip weekend wakes.
+  [ "$(date +%u)" -le 5 ] || { echo "$(date '+%F %T') weekend, skipping"; exit 0; }
+  [ ! -f "$report" ] || { echo "$(date '+%F %T') report exists: $report"; exit 0; }
+fi
+
+# --autostart=false: if Rex is not running, notify instead of starting a hidden server.
+if ! sessions_json=$(rex_cli --autostart=false ls --json 2>/dev/null); then
+  notify "Retro is due. Rex is not running; run \`retro\` in a terminal."
+  exit 0
+fi
+
+for session in $(jq -r '.sessions[].session_id' <<<"$sessions_json"); do
+  if rex_cli window ls -s "$session" --json 2>/dev/null \
+    | jq -e --arg l "$label" '.windows[] | select(.label == $l)' >/dev/null; then
+    echo "$(date '+%F %T') $label already open"
+    exit 0
+  fi
+done
+
+# Prefer the session the Rex app is showing; fall back to the first session.
+session=$(rex_cli client ls --json 2>/dev/null \
+  | jq -r '[.clients[] | select(.info.kind == "app") | .session_ids[]?][0] // empty')
+[ -n "$session" ] || session=$(jq -r '.sessions[0].session_id // empty' <<<"$sessions_json")
+if [ -z "$session" ]; then
+  notify "Retro is due. No Rex session is open; run \`retro\` in a terminal."
+  exit 0
+fi
+
+if [ -n "$dry_run" ]; then
+  echo "would open Rex tab $label in $session running: fish -c retro"
+  exit 0
+fi
+# `retro` is the fish function that starts pi with /skill:daily-retro.
+rex_cli window new -s "$session" "$label" -c "$HOME" --keep-open --focus=false -- fish -c retro >/dev/null
+notify "Today's retro is ready in the Rex tab $label."
