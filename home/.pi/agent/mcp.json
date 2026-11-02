@@ -3,6 +3,10 @@
     "cf-portal": {
       "url": "https://portal.mcp.cfdata.org/mcp",
       "description": "Cloudflare internal MCP portal: Jira, Confluence, GitLab, Sentry, Prometheus, PagerDuty, and more"
+    },
+    "tinker": {
+      "url": "http://127.0.0.1:4729/mcp",
+      "description": "Tinker canvas app (local, only while Tinker is open): list, add and edit React component nodes on canvas pages, read and edit project files, and add or remove project dependencies"
     }
   }
 }
