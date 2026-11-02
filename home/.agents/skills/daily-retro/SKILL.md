@@ -47,6 +47,10 @@ before editing a skill or AGENTS.md.
    large, read it in chunks rather than sampling.
 
 2. **Load memory.** Read `backlog.md` and the last 7 lines of `metrics.jsonl`.
+   Also read the newest `~/.local/state/worktree-sweep/*.md` (the nightly
+   worktree sweep). In the report, list the worktrees it removed, and flag kept
+   ones that look abandoned (closed without merging, or no MR and idle) for
+   the user to decide. Never remove them yourself.
    Done when you know every item that is `applied` (needs verifying) and
    every item that is `rejected` (never re-propose it unless the evidence is
    new and you say so).
