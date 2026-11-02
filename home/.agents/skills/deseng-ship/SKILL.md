@@ -9,8 +9,14 @@ argument-hint: "[extra context, e.g. Sentry issue or chat thread]"
 Start from a fix in the current Stratus worktree. Stratus repo skills own the
 generic mechanics: load `jira`, `branch`, `commit`, `pr`, and `repo-validation`
 from `.opencode/skills/` when their phase starts, and follow them unless this
-file overrides them. If the work is an Eir run (it has a run ID under `.eir/`),
-use Eir's `fix` and `eir_publish` flow instead of this skill.
+file overrides them.
+
+**Inside an Eir run** (a run ID under `.eir/runs/`), Eir's Stratus profile
+points here as its playbook. Follow Eir's `references/ship.md`: this skill
+still owns the ticket, commit format, and how screenshots are taken; Eir owns
+the branch (`eir ticket RUN KEY` renames it), screenshot records
+(`eir capture`), push, and the draft MR (`eir_publish`). Skip phase 3's branch
+and push steps and phase 5's MR creation there.
 
 Use **synthetic data** in all artifacts. Describe real emails, account names,
 and hostnames; never attach them.
