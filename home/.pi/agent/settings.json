@@ -1,6 +1,9 @@
 {
   "theme": "ember-hollow",
-  "lastChangelogVersion": "1.4.0",
+  "lastChangelogVersion": "1.5.0",
   "defaultProvider": "cloudflare",
-  "defaultModel": "claude-opus-5-5"
+  "defaultModel": "claude-opus-5-5",
+  "packages": [
+    "../../Developer/personal/eir/main"
+  ]
 }
