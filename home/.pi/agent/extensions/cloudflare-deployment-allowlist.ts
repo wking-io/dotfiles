@@ -408,6 +408,13 @@ function mentionsCloudflareDeployment(command: string): boolean {
  */
 const STANDALONE_DEPLOY_WORD = /(?<![\w/.-])(?:deploy|destroy)(?![\w/.-])/i;
 
+/**
+ * Task names that look like they deploy (`deploy`, `predeploy`, `deploy:prod`, `destroy`) and so
+ * fail closed when their script cannot be resolved to a recognized deployment command. The noun
+ * "deployment(s)" (`test:cloudflare-deployment-allowlist`) names a subject, not an action.
+ */
+const DEPLOY_LIKE_TASK_NAME = /deploy(?!ment)|destroy/i;
+
 /** Heredoc consumers that treat the body as text (MR descriptions, notes), never as commands. */
 const TEXT_HEREDOC_CONSUMERS = new Set(["cat", "tee", "git", "glab", "gh", "jq", "wc", "grep", "rg"]);
 
@@ -638,6 +645,8 @@ function parsePackageTask(
 			continue;
 		}
 		if (["-w", "--workspace-root"].includes(argument)) continue;
+		// Output and missing-script flags that do not change which script runs.
+		if (["-s", "--silent", "--if-present"].includes(argument)) continue;
 		if (argument.startsWith("-"))
 			return blocked(
 				`script resolution does not support package-runner option ${JSON.stringify(argument)}.`,
@@ -1895,7 +1904,7 @@ function evaluateCloudflareDeploymentCommandWithCache(
 		if (packageTask._tag === "err") {
 			if (
 				mentionsCloudflareDeployment(segment.join(" ")) ||
-				segment.some((token) => !token.includes("/") && /deploy|destroy/i.test(token))
+				segment.some((token) => !token.includes("/") && DEPLOY_LIKE_TASK_NAME.test(token))
 			) {
 				return { _tag: "block", reason: packageTask.error.message };
 			}
@@ -1904,7 +1913,7 @@ function evaluateCloudflareDeploymentCommandWithCache(
 			if (packageTaskCommand._tag === "err")
 				return { _tag: "block", reason: packageTaskCommand.error.message };
 			if (packageTaskCommand.value === undefined) {
-				if (/deploy|destroy/i.test(packageTask.value.taskName)) {
+				if (DEPLOY_LIKE_TASK_NAME.test(packageTask.value.taskName)) {
 					return {
 						_tag: "block",
 						reason: new CloudflareDeploymentBlocked(
@@ -1946,7 +1955,7 @@ function evaluateCloudflareDeploymentCommandWithCache(
 			);
 			if (nestedDecision._tag === "block") return nestedDecision;
 			if (nestedDecision._tag === "allow") sawDeployment = true;
-			else if (/deploy|destroy/i.test(packageTask.value.taskName)) {
+			else if (DEPLOY_LIKE_TASK_NAME.test(packageTask.value.taskName)) {
 				return {
 					_tag: "block",
 					reason: new CloudflareDeploymentBlocked(

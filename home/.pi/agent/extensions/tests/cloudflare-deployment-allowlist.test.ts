@@ -864,3 +864,44 @@ test("still fails closed for deployments hidden by the same relaxations", () => 
 	])
 		assert.equal(decide(command, cwd, policy)._tag, "block", command);
 });
+
+// Retro 2026-11-02: `npm run [-s] test:cloudflare-deployment-allowlist` was blocked because
+// "deployment" contains "deploy" and npm's `-s` flag was an unsupported runner option.
+test("resolves silent package scripts whose names only mention deployments", () => {
+	const cwd = mkdtempSync(join(tmpdir(), "cloudflare-guard-silent-"));
+	try {
+		writeFileSync(
+			join(cwd, "package.json"),
+			JSON.stringify({
+				scripts: {
+					"test:cloudflare-deployment-allowlist":
+						"node --import tsx --test agent/extensions/tests/cloudflare-deployment-allowlist.test.ts",
+					deploy: "wrangler deploy --name example-api",
+					"ship-worker": "wrangler deploy --name example-api",
+				},
+			}),
+		);
+		writeFileSync(join(cwd, "wrangler.jsonc"), '{ "name": "example-api" }');
+		const policy = makePolicy({});
+		for (const command of [
+			"npm run test:cloudflare-deployment-allowlist",
+			"npm run -s test:cloudflare-deployment-allowlist",
+			"npm run --silent test:cloudflare-deployment-allowlist",
+			"pnpm -s test:cloudflare-deployment-allowlist",
+			"npm run --if-present test:cloudflare-deployment-allowlist",
+		])
+			assert.equal(decide(command, cwd, policy)._tag, "unrelated", command);
+		for (const command of [
+			"npm run -s deploy",
+			"npm run --silent ship-worker",
+			"pnpm -s deploy",
+			"npm run -s deploy:missing",
+			"npm run -s deployed",
+		])
+			assert.equal(decide(command, cwd, policy)._tag, "block", command);
+		const allowed = decide("npm run -s deploy", cwd, makePolicy({ "example-api": ["default"] }));
+		assert.equal(allowed._tag, "allow", JSON.stringify(allowed));
+	} finally {
+		rmSync(cwd, { recursive: true, force: true });
+	}
+});
