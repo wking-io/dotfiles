@@ -51,6 +51,11 @@ before editing a skill or AGENTS.md.
    worktree sweep). In the report, list the worktrees it removed, and flag kept
    ones that look abandoned (closed without merging, or no MR and idle) for
    the user to decide. Never remove them yourself.
+   Run `memwatch report` (today so far; also `memwatch report <previous
+   workday>` if that day has no `.md` yet in `~/.local/state/memwatch/`). In
+   the report, name the top three memory users by GB-hours and anything under
+   "Kept growing", and tie each to the worktree or task behind it. Propose a fix
+   only when one worktree or tool is clearly at fault.
    Done when you know every item that is `applied` (needs verifying) and
    every item that is `rejected` (never re-propose it unless the evidence is
    new and you say so).
