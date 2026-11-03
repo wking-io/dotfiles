@@ -30,6 +30,7 @@ import argparse
 import datetime as dt
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -324,6 +325,9 @@ def sweep_repo(repo: Path, args: argparse.Namespace, cwds: list[str] | None, ses
         if args.dry_run:
             outcome.notes.append("would remove")
             continue
+        # Each worktree gets its own fsmonitor daemon (core.fsmonitor=true), which
+        # outlives the worktree unless stopped first.
+        git(wt.path, "fsmonitor--daemon", "stop", timeout=30)
         removal = git(repo, "worktree", "remove", str(wt.path), timeout=600)
         if removal.returncode != 0:
             outcome.reason = f"{why}, but git worktree remove failed: {removal.stderr.strip()[:200]}"
@@ -336,6 +340,35 @@ def sweep_repo(repo: Path, args: argparse.Namespace, cwds: list[str] | None, ses
         )
         drop_stratus_prod_state(wt.path)
     return outcomes
+
+
+FSMONITOR_GITDIR = re.compile(r"/(\.git|\.bare)(/worktrees/[^/]+)?$")
+
+
+def stop_orphan_fsmonitor_daemons(dry_run: bool) -> int:
+    """Stop git fsmonitor daemons whose worktree is gone, plus duplicates. Returns the count."""
+    found = run(["pgrep", "-f", "fsmonitor--daemon run"], timeout=30).stdout.split()
+    seen: set[str] = set()
+    doomed: list[str] = []
+    for pid in found:
+        names = [
+            line[1:]
+            for line in run(["lsof", "-p", pid, "-Fn"], timeout=30).stdout.splitlines()
+            if line.startswith("n")
+        ]
+        # The daemon holds its git dir open: .git, .bare, or <one of those>/worktrees/<name>.
+        # Match the directory itself, not files inside it (lock files come and go).
+        gitdirs = [n for n in names if FSMONITOR_GITDIR.search(n)]
+        if not gitdirs:
+            continue  # still starting up, or unknown: leave it alone
+        gitdir = max(gitdirs, key=len)
+        if not Path(gitdir).is_dir() or gitdir in seen:
+            doomed.append(pid)
+        else:
+            seen.add(gitdir)
+    if not dry_run and doomed:
+        run(["kill", *doomed], timeout=30)
+    return len(doomed)
 
 
 def free_gb() -> float:
@@ -385,8 +418,13 @@ def main() -> int:
             outcomes += sweep_repo(repo, args, cwds, sessions)
         except subprocess.TimeoutExpired as error:
             print(f"worktree-sweep: {repo}: timed out ({error.cmd})", file=sys.stderr)
+    orphans = stop_orphan_fsmonitor_daemons(args.dry_run)
     freed = free_gb() - before
     report = write_report(outcomes, args, freed)
+    if orphans:
+        with report.open("a") as handle:
+            verb = "Would stop" if args.dry_run else "Stopped"
+            handle.write(f"\n{verb} {orphans} orphaned git fsmonitor daemon(s).\n")
     removed = sum(1 for o in outcomes if o.removed)
     print(report.read_text())
     if not args.dry_run and removed:

@@ -10,6 +10,7 @@
 #   stratus-prod --list           show assigned ports and whether each server is listening
 #   stratus-prod --port [DIR]     print the assigned port for a worktree
 #   stratus-prod --url [DIR]      print https://localhost:<port> for a worktree
+#   stratus-prod --config-path [DIR]  print the Vite config it would use (relative to src/apps/dash)
 #
 # Memory: each server grows to 7-16 GB. So servers start only on request (the
 # pi extension no longer auto-starts them), at most STRATUS_PROD_MAX run at
@@ -18,6 +19,7 @@
 # connected, no pi process works in its worktree, and it is older than
 # STRATUS_PROD_IDLE_MINUTES (default 30). --reap stops idle servers and any
 # server above STRATUS_PROD_MAX_GB (default 10) with no browser connected.
+# STRATUS_PROD_LEAN=1 serves without dev source maps (about 20% less memory).
 #
 # Ports live in ~/.local/state/stratus-prod/ports.json. The main checkout keeps
 # 7445 (the Vite default); worktrees get the next free port above the highest
@@ -206,8 +208,34 @@ make_room() {
   done
 }
 
+# STRATUS_PROD_LEAN=1 (set by the pi extension for agent sessions): serve without
+# dev source maps. Vite's bundled dev forces output.sourcemap = true, so a plugin
+# turns it off in Rolldown's output step; measured 3.5 -> 2.8 GB per server.
+# The wrapper lives in .vite-cache (git-ignored). Not under node_modules: Vite loads
+# configs there as dependencies, which used 5.4 GB and stalled reloads in testing.
+lean_config() {
+  local dir="$1" wrapper_dir
+  if [ "${STRATUS_PROD_LEAN:-0}" != 1 ]; then echo vite/vite.dev.mts; return; fi
+  wrapper_dir="$dir/src/apps/dash/.vite-cache/stratus-prod"
+  mkdir -p "$wrapper_dir"
+  cat >"$wrapper_dir/vite.lean.mts" <<'LEAN'
+// Written by ~/.local/bin/stratus-prod (STRATUS_PROD_LEAN=1): the normal dev
+// config without dev source maps, to save memory when many servers run.
+import { defineConfig, mergeConfig } from 'vite';
+import devConfig from '../../vite/vite.dev.mts';
+
+export default defineConfig(async env => {
+  const base = typeof devConfig === 'function' ? await devConfig(env) : devConfig;
+  return mergeConfig(base, {
+    plugins: [{ name: 'stratus-prod-no-dev-sourcemap', outputOptions: options => ({ ...options, sourcemap: false }) }]
+  });
+});
+LEAN
+  echo .vite-cache/stratus-prod/vite.lean.mts
+}
+
 start_one() {
-  local dir port name owner node_bin
+  local dir port name owner node_bin vite_config
   dir=$(worktree_root "$1")
   [ -d "$dir/node_modules/.pnpm" ] || die "$dir has no node_modules; run pnpm install there first"
   port=$(port_for "$dir")
@@ -229,6 +257,7 @@ start_one() {
 
   [ -n "${REX_SESSION:-}" ] || die "REX_SESSION is not set; run inside Rex"
   node_bin=$(command -v node)
+  vite_config=$(lean_config "$dir")
 
   # BROWSER=none stops Vite's `open: true` from opening a tab per server.
   # dev-wrapper runs the given command with cwd src/apps/dash.
@@ -236,7 +265,7 @@ start_one() {
     env BROWSER=none DASH_TARGET_URL=https://dash.cloudflare.com \
     NODE_OPTIONS=--max_old_space_size=8192 \
     "$node_bin" src/apps/dash/vite/dev-wrapper.mjs \
-    "$node_bin" node_modules/vite/bin/vite.js --config vite/vite.dev.mts \
+    "$node_bin" node_modules/vite/bin/vite.js --config "$vite_config" \
     --port "$port" --strictPort \
     | jq -r --arg n "$name" --arg p "$port" '"\($n) started (block \(.block_ids[0])): https://localhost:\($p)/"'
 }
@@ -283,9 +312,10 @@ case "${1:-}" in
   --reap) reap ;;
   --port) port_for "$(worktree_root "${2:-.}")" ;;
   --url) echo "https://localhost:$(port_for "$(worktree_root "${2:-.}")")" ;;
+  --config-path) lean_config "$(worktree_root "${2:-.}")" ;;
   --stop) stop_one "${2:-.}" ;;
   --auto) start_one "${2:-.}" ;; # kept for older callers
-  -h | --help) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//' ;;
+  -h | --help) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//' ;;
   -*) die "unknown option $1 (see --help)" ;;
   *) start_one "${1:-.}" ;;
 esac
