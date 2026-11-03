@@ -431,10 +431,66 @@ export function withoutTextHeredocBodies(command: string): string {
 	return kept.join("\n");
 }
 
+/** Commands whose quoted arguments are text (MR titles, commit messages), never commands. */
+const TEXT_ARGUMENT_COMMANDS = new Set(["git", "glab", "gh", "jq", "cat", "echo", "printf"]);
+
+/** Pipe targets that only filter or display text; anything else may execute what it reads. */
+const TEXT_PIPE_SINKS = new Set(["tail", "head", "grep", "rg", "wc", "jq", "cat", "sort", "uniq", "cut", "tr", "tee"]);
+
+/**
+ * Drops quoted literals from segments run by a text-argument command, so `glab mr create --title
+ * "Fix the deploy error"` is not read as a deploy. `$(…)` inside double quotes is kept, and a segment
+ * piped into anything but a text filter (TEXT_PIPE_SINKS) keeps its text, since that may execute it.
+ */
+export function withoutTextArguments(command: string): string {
+	// Split on separators outside quotes: parts alternate segment, separator, segment, ""
+	const parts: string[] = [];
+	let quote: "'" | '"' | undefined;
+	let start = 0;
+	for (let index = 0; index < command.length; index += 1) {
+		const character = command[index];
+		if (quote !== undefined) {
+			if (character === "\\" && quote === '"') index += 1;
+			else if (character === quote) quote = undefined;
+			continue;
+		}
+		if (character === "'" || character === '"') {
+			quote = character;
+			continue;
+		}
+		const separator = ["&&", "||"].includes(command.slice(index, index + 2))
+			? command.slice(index, index + 2)
+			: [";", "|", "\n"].includes(character ?? "")
+				? character
+				: undefined;
+		if (separator === undefined) continue;
+		parts.push(command.slice(start, index), separator);
+		index += separator.length - 1;
+		start = index + 1;
+	}
+	// An unterminated quote hides where commands end: keep everything.
+	if (quote !== undefined) return command;
+	parts.push(command.slice(start));
+	return parts
+		.map((part, index) => {
+			if (index % 2 === 1) return part;
+			const pipedInto = parts[index + 1] === "|" ? (parts[index + 2] ?? "").trim().split(/\s+/)[0] : undefined;
+			if (pipedInto !== undefined && !TEXT_PIPE_SINKS.has(executableName(pipedInto))) return part;
+			const words = part.trim().split(/\s+/).filter((word) => !/^[A-Za-z_]\w*=/.test(word));
+			if (!TEXT_ARGUMENT_COMMANDS.has(executableName(words[0] ?? ""))) return part;
+			return part
+				.replace(/'[^']*'/g, "''")
+				.replace(/"((?:\\.|[^"\\])*)"/g, (_quoted, body: string) =>
+					(body.match(/\$\([^)]*\)?/g) ?? []).join(" "),
+				);
+		})
+		.join("");
+}
+
 /** Conservative deployment hint for commands the tokenizer cannot resolve statically. */
 function mentionsPossibleDeployment(command: string): boolean {
 	const code = withoutTextHeredocBodies(command);
-	return mentionsCloudflareDeployment(code) || STANDALONE_DEPLOY_WORD.test(code);
+	return mentionsCloudflareDeployment(code) || STANDALONE_DEPLOY_WORD.test(withoutTextArguments(code));
 }
 
 /** Expands a leading `~` the way the shell does for unquoted `cd ~/path` and `--dir ~/path`. */

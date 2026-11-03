@@ -824,6 +824,8 @@ test("leaves ordinary commands alone when paths or prose mention deploy", () => 
 		"T=${TMPDIR:-/tmp}\ncat > $T/brief.md <<'EOF'\nThe deploy flow throws; we never run wrangler deploy here.\nEOF\necho done",
 		"cat <<'EOF' > /tmp/mr.md\nFixes the Deploy to Cloudflare flow.\nEOF",
 		"git worktree add ../new-tree -b x origin/staging && cd ../new-tree && pnpm install",
+		'glab mr create --source-branch wking/DESENG-2668 --title "DESENG-2668 | Translate the missing Git connection deploy error" --description "$(cat /tmp/gcm-mr.md)" --yes 2>&1 | tail -3',
+		"git commit -m 'Fix deploy copy' && git push -u origin $BRANCH",
 	])
 		assert.equal(decide(command, cwd, policy)._tag, "unrelated", command);
 });
@@ -856,6 +858,9 @@ test("still fails closed for deployments hidden by the same relaxations", () => 
 		"cd /nonexistent-dir && pnpm run deploy",
 		"pnpm run predeploy extra-arg",
 		"wrangler deploy",
+		'bash -c "pnpm deploy $ENV"',
+		'echo "pnpm deploy $ENV" | sh',
+		'git log -1 && pnpm "deploy" $X',
 	])
 		assert.equal(decide(command, cwd, policy)._tag, "block", command);
 });
