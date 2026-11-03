@@ -32,12 +32,14 @@ RETRO_HOME = os.environ.get("RETRO_HOME", os.path.join(HOME, ".pi/agent/retro"))
 # User prompts that push back on the agent. Heuristic: the retro agent reads
 # each hit in context and discards false positives.
 CORRECTION = re.compile(
-    r"^(no\b|nope|wait\b|actually\b|stop\b|hmm+|that('s| is) (wrong|not)|this (should|is wrong)|"
+    r"^(no\b|nope|wait([,.!?]| no| what)|actually\b|stop\b|hmm+|that('s| is) (wrong|not)|this (should|is wrong)|"
     r"try again|still (broken|failing|not)|why (did|are|is) you)|"
-    r"\b(doesn't exist|didn't work|not what i|i said|you missed|you forgot|instead of|"
+    r"\b(doesn't exist|didn't work|not what i|i said|you missed|you forgot|"
     r"how sure are you|do you have proof|did you (actually|find a real)|is it working)\b",
     re.I,
 )
+# "instead of" is a correction in a short steer, but routine in a long design brief.
+INSTEAD_OF = re.compile(r"\binstead of\b", re.I)
 # Machine-generated user turns (compaction resumes, tangent briefs, steers).
 SYNTHETIC = re.compile(
     r"^(Compaction has just completed|<file name=|Read /tmp/|Read the attached|"
@@ -173,7 +175,8 @@ def main() -> None:
     w = out.append
     prompts = [(s, t, p) for s in sessions for t, p in s["prompts"]]
     human = [(s, t, p) for s, t, p in prompts if not SYNTHETIC.match(p)]
-    corrections = [(s, t, p) for s, t, p in human if CORRECTION.search(p[:200])]
+    corrections = [(s, t, p) for s, t, p in human
+                   if CORRECTION.search(p[:200]) or (len(p) < 200 and INSTEAD_OF.search(p))]
     errs = [(s, *e) for s in sessions for e in s["errors"]]
     tools = sum((s["tools"] for s in sessions), collections.Counter())
     skills = sum((s["skills"] for s in sessions), collections.Counter())

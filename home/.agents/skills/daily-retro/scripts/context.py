@@ -5,6 +5,7 @@ Usage: context.py <session-file-substring> <prompt-substring> [before=4] [after=
 Tool calls show as `TOOL <name> <args>`; tool results are cut to 250 chars.
 """
 import json,sys,glob,os
+from datetime import datetime
 # usage: ctx.py <file-substring> <prompt-substring> [n_before]
 f=[p for p in glob.glob(os.path.expanduser('~/.pi/agent/sessions/*/*.jsonl')) if sys.argv[1] in p][0]
 ents=[json.loads(l) for l in open(f) if l.strip()]
@@ -26,4 +27,5 @@ for i in idx[:1]:
         t=txt(m)
         if r=='toolResult': t=t[:250]
         else: t=t[:900]
-        print(f"--- {e['timestamp'][11:19]} {r}: {t}")
+        local=datetime.fromisoformat(e['timestamp'].replace('Z','+00:00')).astimezone().strftime('%H:%M:%S')
+        print(f"--- {local} {r}: {t}")
