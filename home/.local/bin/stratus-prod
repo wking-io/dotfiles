@@ -22,6 +22,8 @@
 # also stops abandoned servers: no browser for STRATUS_PROD_ABANDONED_HOURS
 # (default 4), even with a pi session open in the worktree (a pi session left
 # open kept one alive 42 h at 6 GB).
+# Servers report a normal Chrome User-Agent even to headless agent browsers, so
+# one agent cannot log everyone out (see vite_config_for).
 # STRATUS_PROD_LEAN=1 serves without dev source maps. Opt-in only: it saved
 # 20% in a headless test but not in real use (memwatch, 2026-11-03).
 #
@@ -228,32 +230,63 @@ make_room() {
   done
 }
 
-# STRATUS_PROD_LEAN=1 (set by the pi extension for agent sessions): serve without
-# dev source maps. Vite's bundled dev forces output.sourcemap = true, so a plugin
-# turns it off in Rolldown's output step. Headless test: 3.5 -> 2.8 GB per
-# server. Real use (memwatch 2026-11-03): lean servers still reached 8-29 GB,
-# because memory grows with the pages visited, so this is opt-in only.
-# The wrapper lives in .vite-cache (git-ignored). Not under node_modules: Vite loads
-# configs there as dependencies, which used 5.4 GB and stalled reloads in testing.
-lean_config() {
-  local dir="$1" wrapper_dir
-  if [ "${STRATUS_PROD_LEAN:-0}" != 1 ]; then echo vite/vite.dev.mts; return; fi
+# Every server starts through a wrapper config, written to .vite-cache (git-ignored;
+# not under node_modules, where Vite loads configs as dependencies, which used
+# 5.4 GB and stalled reloads in testing). The wrapper:
+#   - Always replaces the User-Agent with your installed Google Chrome's (Chrome's
+#     fixed reduced form, e.g. ".. Chrome/156.0.0.0 Safari/537.36") before the
+#     proxy sees it, so headless and Playwright browsers match your real one. Production ties the vses2 session to the User-Agent (UI-7561),
+#     the proxy locks the first User-Agent it sees, and every server shares the one
+#     session from your Chrome profile. A headless agent browser arriving first
+#     made one server send that session as HeadlessChrome, which logged out every
+#     server and dash.cloudflare.com itself (2026-11-04).
+#   - With STRATUS_PROD_LEAN=1, serves without dev source maps. Opt-in only: a
+#     headless test saved 20%, but in real use (memwatch 2026-11-03) lean servers
+#     still reached 8-29 GB, because memory grows with the pages visited.
+vite_config_for() {
+  local dir="$1" wrapper_dir lean_plugin="" chrome_major user_agent=""
   wrapper_dir="$dir/src/apps/dash/.vite-cache/stratus-prod"
   mkdir -p "$wrapper_dir"
-  cat >"$wrapper_dir/vite.lean.mts" <<'LEAN'
-// Written by ~/.local/bin/stratus-prod (STRATUS_PROD_LEAN=1): the normal dev
-// config without dev source maps, to save memory when many servers run.
+  if [ "${STRATUS_PROD_LEAN:-0}" = 1 ]; then
+    lean_plugin="{ name: 'stratus-prod-no-dev-sourcemap', outputOptions: options => ({ ...options, sourcemap: false }) },"
+  fi
+  chrome_major=$(defaults read "/Applications/Google Chrome.app/Contents/Info" CFBundleShortVersionString 2>/dev/null | cut -d. -f1 || true)
+  if [ -n "$chrome_major" ]; then
+    user_agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$chrome_major.0.0.0 Safari/537.36"
+  fi
+  cat >"$wrapper_dir/vite.local.mts" <<WRAPPER
+// Written by ~/.local/bin/stratus-prod; see vite_config_for there for why.
 import { defineConfig, mergeConfig } from 'vite';
 import devConfig from '../../vite/vite.dev.mts';
+
+// Your installed Google Chrome's User-Agent; empty if Chrome was not found.
+const chromeUserAgent = '$user_agent';
+
+const matchChromeUserAgent = {
+  name: 'stratus-prod-match-chrome-user-agent',
+  // Middleware added here runs before Vite's proxy, which locks the first User-Agent.
+  configureServer(server) {
+    server.middlewares.use((req, _res, next) => {
+      const userAgent = req.headers['user-agent'];
+      if (chromeUserAgent) {
+        req.headers['user-agent'] = chromeUserAgent;
+      } else if (userAgent?.includes('HeadlessChrome/')) {
+        req.headers['user-agent'] = userAgent.replace('HeadlessChrome/', 'Chrome/');
+      }
+      next();
+    });
+  }
+};
 
 export default defineConfig(async env => {
   const base = typeof devConfig === 'function' ? await devConfig(env) : devConfig;
   return mergeConfig(base, {
-    plugins: [{ name: 'stratus-prod-no-dev-sourcemap', outputOptions: options => ({ ...options, sourcemap: false }) }]
+    plugins: [matchChromeUserAgent, ${lean_plugin}]
   });
 });
-LEAN
-  echo .vite-cache/stratus-prod/vite.lean.mts
+WRAPPER
+  rm -f "$wrapper_dir/vite.lean.mts"
+  echo .vite-cache/stratus-prod/vite.local.mts
 }
 
 start_one() {
@@ -279,7 +312,7 @@ start_one() {
 
   [ -n "${REX_SESSION:-}" ] || die "REX_SESSION is not set; run inside Rex"
   node_bin=$(command -v node)
-  vite_config=$(lean_config "$dir")
+  vite_config=$(vite_config_for "$dir")
 
   # BROWSER=none stops Vite's `open: true` from opening a tab per server.
   # dev-wrapper runs the given command with cwd src/apps/dash.
@@ -338,10 +371,10 @@ case "${1:-}" in
   --reap) reap ;;
   --port) port_for "$(worktree_root "${2:-.}")" ;;
   --url) echo "https://localhost:$(port_for "$(worktree_root "${2:-.}")")" ;;
-  --config-path) lean_config "$(worktree_root "${2:-.}")" ;;
+  --config-path) vite_config_for "$(worktree_root "${2:-.}")" ;;
   --stop) stop_one "${2:-.}" ;;
   --auto) start_one "${2:-.}" ;; # kept for older callers
-  -h | --help) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//' ;;
+  -h | --help) sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//' ;;
   -*) die "unknown option $1 (see --help)" ;;
   *) start_one "${1:-.}" ;;
 esac
