@@ -98,8 +98,18 @@ before editing a skill or AGENTS.md.
    `~/.dotfiles` with `Retro: <summary>`. Push only when the user asks. Mark
    items `applied` with the commit sha and date; mark declined ones
    `rejected` with the user's reason. Large changes (a new extension, team
-   repo work) go to a background tab via `spawn-tangent` instead. Done when
-   every proposal has a final status in `backlog.md`.
+   repo work) go to a background tab via `spawn-tangent` instead.
+   Then bring running pi tabs up to date: pi processes keep the skills and
+   extensions they started with, so a fix lands only after `/reload`. For
+   each block in `rex window ls -s "$REX_SESSION" --json`, capture it
+   (`rex capture -b <block> --trim | tail -8`). It is an _idle pi pane_ when
+   the footer shows a pi status line (`…/400k (auto)`), no spinner line
+   (braille `⠋⠙⠹…`) sits above the editor, and the editor line between the
+   two rules is empty. Send idle panes `rex send -b <block> $'/reload\r'`
+   and confirm "Reloaded … extensions, skills" in a fresh capture; list busy
+   panes in the report so the user can reload them later. Done when every
+   proposal has a final status in `backlog.md` and every idle pi pane has
+   reloaded.
 
 8. **Retro the retro.** Note where this run was slow or blind: a heuristic
    in `digest.py` that flagged noise or missed a real correction, a lens that
