@@ -78,7 +78,10 @@ before editing a skill or AGENTS.md.
    names and read around the timestamp
    (`python3 <skill-dir>/scripts/context.py <session-id> "<prompt text>"`). A
    session marked "resumed from" still ran the skills and extensions from the
-   day it started, so rule out staleness before blaming a skill. Record each
+   day it started, so rule out staleness before blaming a skill. For guard
+   blocks, `python3 <skill-dir>/scripts/replay-guard-blocks.py [--full]`
+   shows which of the day's blocked commands the current deployment guard
+   still blocks. Record each
    finding with evidence
    (session name or file, time, quote or error). Done when every lens has
    either findings or an explicit "nothing today".

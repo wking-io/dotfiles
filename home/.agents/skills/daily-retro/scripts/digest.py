@@ -38,12 +38,15 @@ CORRECTION = re.compile(
     r"how sure are you|do you have proof|did you (actually|find a real)|is it working)\b",
     re.I,
 )
+# Review-bot output (gsa_claude "OpenCode Code Review" notes) pasted into a prompt by the user.
+PASTED_REVIEW = re.compile(r"\[(WARNING|CRITICAL|SUGGESTION)\]\s*⚠|OpenCode Code Review")
 # "instead of" is a correction in a short steer, but routine in a long design brief.
 INSTEAD_OF = re.compile(r"\binstead of\b", re.I)
 # Machine-generated user turns (compaction resumes, tangent briefs, steers).
 SYNTHETIC = re.compile(
-    r"^(Compaction has just completed|<file name=|Read /tmp/|Read the attached|"
-    r"New task from the user:|Context from the parent session)",  # parent-agent steers sent via rex
+    r"^(Compaction has just completed|<file name=|Read /tmp/|Read ~/|Read the attached|"
+    r"New task from the user:|Context from the parent session|"  # parent-agent steers sent via rex
+    r"New change from the user|User decision:|Unblock notes from the parent)",  # orchestrator steers
     re.I,
 )
 STOP = set("a an the to and or of for in on it is this that be we can you i me my our with as at do make "
@@ -212,6 +215,12 @@ def main() -> None:
         w("\n### Guard blocks (extensions returning BLOCKED)\n")
         for b, n in blocked.most_common():
             w(f"- {n}x `{b}`")
+
+    pasted = [(s, t, p) for s, t, p in human if PASTED_REVIEW.search(p)]
+    if pasted:
+        w("\n### Pasted MR review-bot warnings (the agent should have read these itself)\n")
+        for s, t, p in pasted:
+            w(f"- [{t:%H:%M}] ({s['name'] or os.path.basename(s['cwd'])}) {p[:200]!r}")
 
     w("\n### Repeated asks across sessions (candidate skills / prompt templates)\n")
     groups: list[list] = []
