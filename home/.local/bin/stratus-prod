@@ -7,6 +7,7 @@
 #   stratus-prod --stop [DIR]     stop the server for a worktree and close its Rex tab
 #   stratus-prod --status         every running server: port, memory, browsers, pi sessions, age
 #   stratus-prod --reap           stop idle or oversized servers (run every 10 min by launchd)
+#   stratus-prod --auth-report [DATE]  sign-in events per server that day (expiries, renewals, logouts)
 #   stratus-prod --list           show assigned ports and whether each server is listening
 #   stratus-prod --port [DIR]     print the assigned port for a worktree
 #   stratus-prod --url [DIR]      print https://localhost:<port> for a worktree
@@ -22,6 +23,10 @@
 # also stops abandoned servers: no browser for STRATUS_PROD_ABANDONED_HOURS
 # (default 4), even with a pi session open in the worktree (a pi session left
 # open kept one alive 42 h at 6 GB).
+# Sign-in logging: servers run with STRATUS_AUTH_DEBUG=true, and their proxy,
+# vses2 and auth-debug lines are copied with timestamps to
+# ~/.local/state/stratus-prod/auth/<date>.log (kept 14 days; no cookie values,
+# the proxy logs only where each cookie came from). --auth-report summarizes them.
 # Servers report a normal Chrome User-Agent even to headless agent browsers, so
 # one agent cannot log everyone out (see vite_config_for).
 # STRATUS_PROD_LEAN=1 serves without dev source maps. Opt-in only: it saved
@@ -47,6 +52,7 @@ IDLE_MINUTES="${STRATUS_PROD_IDLE_MINUTES:-30}"
 MAX_GB="${STRATUS_PROD_MAX_GB:-10}"
 ABANDONED_HOURS="${STRATUS_PROD_ABANDONED_HOURS:-4}"
 LAST_BROWSER_DIR="$STATE_DIR/last-browser"
+AUTH_LOG_DIR="${STRATUS_PROD_AUTH_LOG_DIR:-$STATE_DIR/auth}"
 REX_BUNDLED="$HOME/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex"
 
 mkdir -p "$STATE_DIR"
@@ -289,6 +295,67 @@ WRAPPER
   echo .vite-cache/stratus-prod/vite.local.mts
 }
 
+# Runs "$@" with output shown as usual, copying sign-in lines (proxy:, vses2:,
+# auth-debug:) with a timestamp and the worktree name to $AUTH_LOG_DIR/<date>.log.
+# shellcheck disable=SC2016 # expanded later by the bash -c in start_one
+AUTH_LOG_PIPELINE='set -o pipefail; "$@" 2>&1 | perl -MPOSIX -ne '"'"'
+  BEGIN { $| = 1 }
+  print;
+  (my $line = $_) =~ s/\e\[[0-9;]*m//g;
+  if ($line =~ /\b(proxy|vses2|auth-debug):/) {
+    my @now = localtime;
+    if (open my $log, ">>", "$ENV{AUTH_LOG_DIR}/" . strftime("%Y-%m-%d", @now) . ".log") {
+      print $log strftime("%H:%M:%S", @now), " $ENV{AUTH_LOG_NAME} ", $line;
+      close $log;
+    }
+  }'"'"''
+
+auth_report() {
+  local day="${1:-$(date +%F)}" file
+  file="$AUTH_LOG_DIR/$day.log"
+  [ -f "$file" ] || { echo "stratus-prod: no sign-in log for $day ($file)"; return 0; }
+  python3 - "$file" "$day" <<'PY'
+import collections, re, sys
+path, day = sys.argv[1], sys.argv[2]
+kinds = {
+    "waited for login": "requires production authentication",
+    "session expired": "Production Dashboard session expired",
+    "refreshed": "Production authentication refreshed",
+    "refresh failed": "refresh did not complete",
+    "logout": "Production logout detected",
+}
+counts = collections.defaultdict(collections.Counter)
+timeline = []
+for line in open(path, errors="replace"):
+    parts = line.rstrip("\n").split(" ", 2)
+    if len(parts) < 3:
+        continue
+    time, server, text = parts
+    for kind, needle in kinds.items():
+        if needle in text:
+            counts[server][kind] += 1
+            if kind in ("session expired", "logout", "waited for login"):
+                timeline.append((time, server, kind))
+    if "issuedVses2=true" in text:
+        counts[server]["renewed cookie"] += 1
+        timeline.append((time, server, "renewed cookie"))
+    ua = re.search(r"Locked User-Agent: (.*)", text)
+    if ua:
+        counts[server]["UA " + ("HEADLESS" if "Headless" in ua.group(1) else "ok")] += 1
+columns = ["waited for login", "session expired", "refreshed", "refresh failed", "logout", "renewed cookie"]
+print(f"Sign-in events {day} ({path})\n")
+print(f"{'server':<40}" + "".join(f"{c:>17}" for c in columns))
+for server in sorted(counts):
+    print(f"{server:<40}" + "".join(f"{counts[server][c]:>17}" for c in columns))
+heads = [s for s in counts if counts[s]["UA HEADLESS"]]
+if heads:
+    print("\nHeadless User-Agent locked (should not happen with the wrapper):", ", ".join(heads))
+print("\nTimeline (expiries, logouts, logins, renewals):")
+for time, server, kind in sorted(timeline, key=lambda event: event[0])[-60:]:
+    print(f"  {time}  {kind:<17} {server}")
+PY
+}
+
 start_one() {
   local dir port name owner node_bin vite_config
   dir=$(worktree_root "$1")
@@ -315,10 +382,15 @@ start_one() {
   vite_config=$(vite_config_for "$dir")
 
   # BROWSER=none stops Vite's `open: true` from opening a tab per server.
-  # dev-wrapper runs the given command with cwd src/apps/dash.
+  # dev-wrapper runs the given command with cwd src/apps/dash. The output goes
+  # through auth_log_filter, which shows every line in the tab and copies the
+  # sign-in ones to $AUTH_LOG_DIR.
+  mkdir -p "$AUTH_LOG_DIR"
   rex_cli window new -s "$REX_SESSION" "$name" -c "$dir" --keep-open --focus=false --json -- \
     env BROWSER=none DASH_TARGET_URL=https://dash.cloudflare.com \
-    NODE_OPTIONS=--max_old_space_size=8192 \
+    NODE_OPTIONS=--max_old_space_size=8192 STRATUS_AUTH_DEBUG=true \
+    AUTH_LOG_DIR="$AUTH_LOG_DIR" AUTH_LOG_NAME="$(basename "$dir")" \
+    bash -c "$AUTH_LOG_PIPELINE" stratus-prod \
     "$node_bin" src/apps/dash/vite/dev-wrapper.mjs \
     "$node_bin" node_modules/vite/bin/vite.js --config "$vite_config" \
     --port "$port" --strictPort \
@@ -336,6 +408,7 @@ print_status() {
 
 reap() {
   local port pid dir mb browsers reason
+  find "$AUTH_LOG_DIR" -name '*.log' -mtime +14 -delete 2>/dev/null || true
   dev_servers | while read -r port pid dir; do
     mb=$(memory_mb "$pid")
     browsers=$(browser_connections "$port" "$pid")
@@ -369,12 +442,13 @@ case "${1:-}" in
     ;;
   --status) print_status ;;
   --reap) reap ;;
+  --auth-report) auth_report "${2:-}" ;;
   --port) port_for "$(worktree_root "${2:-.}")" ;;
   --url) echo "https://localhost:$(port_for "$(worktree_root "${2:-.}")")" ;;
   --config-path) vite_config_for "$(worktree_root "${2:-.}")" ;;
   --stop) stop_one "${2:-.}" ;;
   --auto) start_one "${2:-.}" ;; # kept for older callers
-  -h | --help) sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//' ;;
+  -h | --help) sed -n '2,37p' "$0" | sed 's/^# \{0,1\}//' ;;
   -*) die "unknown option $1 (see --help)" ;;
   *) start_one "${1:-.}" ;;
 esac

@@ -56,6 +56,11 @@ before editing a skill or AGENTS.md.
    the report, name the top three memory users by GB-hours and anything under
    "Kept growing", and tie each to the worktree or task behind it. Propose a fix
    only when one worktree or tool is clearly at fault.
+   Run `stratus-prod --auth-report` (today's sign-in events per local Dash
+   server). Report how many times the user had to sign in, and whether any
+   "session expired" closely followed a "renewed cookie" on another server: that
+   would mean production rejects the old cookie after renewing it, which only
+   the team's proxy can fix (propose it upstream; see UI-7561).
    Done when you know every item that is `applied` (needs verifying) and
    every item that is `rejected` (never re-propose it unless the evidence is
    new and you say so).

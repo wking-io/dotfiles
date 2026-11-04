@@ -56,6 +56,8 @@ export function stratusProdPromptSection(state: StratusProdState): string {
 		`  \`stratus-prod ${state.worktree}\`. It reports the server if one is already running. Wait until \`rex capture\` of the tab shows \`Local: ${state.url}/\` with no \`Build error\` after it.`,
 		`- Stop it when you're done: \`stratus-prod --stop ${state.worktree}\`. Idle servers are also stopped automatically; \`stratus-prod --status\` lists them.`,
 		"- DASH_BASE and STRATUS_DASH_PORT are already exported to bash. Never use another worktree's port: it serves that agent's branch.",
+		"- Every local server and the user's own dash.cloudflare.com share one production session. Never log out, sign out, or visit a logout URL on localhost: that ends the session for every agent and for the user, who then has to sign in again.",
+		"- Use the local URL for Dash pages, not dash.cloudflare.com in your own browser: localhost signs you in with the shared session; a separate browser needs its own login.",
 	];
 	if (state.worktree === STRATUS_MAIN_CHECKOUT) {
 		lines.push(

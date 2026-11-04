@@ -47,4 +47,5 @@ test("stratusProdPromptSection names the worktree URL and says how to start it",
 	assert.match(section, /not started automatically/);
 	assert.match(section, /`stratus-prod \/w\/stratus-feature`/);
 	assert.match(section, /`stratus-prod --stop \/w\/stratus-feature`/);
+	assert.match(section, /Never log out/);
 });
