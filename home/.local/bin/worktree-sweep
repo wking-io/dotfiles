@@ -22,6 +22,8 @@ deleted, then the worktree's stratus-prod port and marker are dropped.
 
 Usage: worktree-sweep [--dry-run] [--idle-hours N]
 Report: ~/.local/state/worktree-sweep/<date>.md (the daily retro reads it).
+A dry run writes $TMPDIR/worktree-sweep-dry-run.md instead, so it never
+replaces the real nightly report.
 """
 
 from __future__ import annotations
@@ -34,6 +36,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.parse
 from dataclasses import dataclass, field
@@ -377,8 +380,11 @@ def free_gb() -> float:
 
 
 def write_report(outcomes: list[Outcome], args: argparse.Namespace, freed_gb: float) -> Path:
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
-    report = STATE_DIR / f"{dt.date.today().isoformat()}.md"
+    if args.dry_run:
+        report = Path(tempfile.gettempdir()) / "worktree-sweep-dry-run.md"
+    else:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        report = STATE_DIR / f"{dt.date.today().isoformat()}.md"
     removed = [o for o in outcomes if o.removed or "would remove" in o.notes]
     kept = [o for o in outcomes if o not in removed and o.reason not in ("main checkout",)]
     verb = "Would remove" if args.dry_run else "Removed"
