@@ -8,8 +8,14 @@ to ~/.local/state/memwatch/<date>.jsonl with:
   - every process at or above MIN_MB (default 100) physical footprint, the same
     number Activity Monitor shows as "Memory", with a category (dev-server,
     vitest, pi-agent, chrome, ...), the worktree it runs in, and the worktree of
-    the pi agent that started it, if any.
+    the pi agent that started it, if any, and what started it: pi, opencode,
+    a Rex tab, or "orphan" (its parent exited, so launchd adopted it).
 Files older than KEEP_DAYS (14) are deleted.
+
+Watchdog: a test runner (vitest, jest) above MEMWATCH_KILL_TEST_GB (default 16)
+is stopped with SIGTERM and a notification. One vitest process reached 49 GB
+on 2026-11-03 and pushed memory pressure to critical; no test process should
+need a third of this machine's RAM.
 
 `memwatch report [YYYY-MM-DD]` (default today) writes
 ~/.local/state/memwatch/<date>.md and prints it: the worst moment, totals by
@@ -35,6 +41,9 @@ STATE_DIR = HOME / ".local/state/memwatch"
 DEVELOPER = HOME / "Developer"
 MIN_MB = int(os.environ.get("MEMWATCH_MIN_MB", "100"))
 KEEP_DAYS = 14
+KILL_TEST_MB = int(float(os.environ.get("MEMWATCH_KILL_TEST_GB", "16")) * 1024)
+TEST_RUNNERS = {"vitest", "jest"}
+DEV_TOOLING = TEST_RUNNERS | {"dev-server", "typecheck", "lint", "agent-browser", "node-other"}
 SAMPLE_SECONDS = 60  # must match StartInterval in com.wking.memwatch.plist
 
 os.environ["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin:" + os.environ.get("PATH", "")
@@ -109,12 +118,22 @@ def is_pi(command: str) -> bool:
     return command.strip() == "pi" or "pi-coding-agent/dist/cli" in command
 
 
+def is_opencode(command: str) -> bool:
+    return bool(re.search(r"(^|/)opencode( |$)", command)) or "opencode-ai" in command
+
+
+def is_rex_server(command: str) -> bool:
+    return "com.superlogical.rex/RexServer" in command
+
+
 def classify(command: str) -> str:
     c = command
     if re.search(r"(vite/bin/vite\.js|\.bin/vite)\b", c) or re.search(r"\bvite (dev|serve|preview)\b", c):
         return "dev-server"
     if "vitest" in c:
         return "vitest"
+    if re.search(r"\bjest\b", c):
+        return "jest"
     if re.search(r"\b(tsc|tsgo|tsserver|typescript)\b", c):
         return "typecheck"
     if re.search(r"\b(eslint|oxlint)\b", c):
@@ -171,32 +190,60 @@ def system_stats() -> dict:
 def sample() -> Path:
     mem, table = footprints(), process_table()
     big = [pid for pid, mb in mem.items() if mb >= MIN_MB and pid in table]
-    pis = [pid for pid, (_, cmd) in table.items() if is_pi(cmd)]
+    pis = [pid for pid, (_, cmd) in table.items() if is_pi(cmd) or is_opencode(cmd)]
     where = cwds(sorted(set(big) | set(pis)))
 
-    def agent_of(pid: int) -> str | None:
+    def started_by(pid: int) -> tuple[str | None, str | None]:
+        """(starter, agent worktree): the nearest pi or opencode ancestor, else a Rex tab, else orphan."""
+        if table.get(pid, (0, ""))[0] == 1:
+            return "orphan", None
         seen = 0
         while pid > 1 and seen < 30:
             pid = table.get(pid, (1, ""))[0]
             seen += 1
-            if pid in table and is_pi(table[pid][1]):
-                return worktree_of(where.get(pid)) or where.get(pid, "?")
-        return None
+            command = table.get(pid, (1, ""))[1]
+            for name, test in (("pi", is_pi), ("opencode", is_opencode)):
+                if test(command):
+                    return name, worktree_of(where.get(pid)) or where.get(pid, "?")
+            if is_rex_server(command):
+                return "rex-tab", None
+        return None, None
+
+    def notify(message: str) -> None:
+        run(["osascript", "-e", f'display notification "{message}" with title "memwatch"'])
 
     processes = []
     for pid in big:
         command = table[pid][1]
         category = classify(command)
+        starter, agent = started_by(pid)
+        # Apps are launchd's children by design; only dev tooling is "orphaned".
+        if starter == "orphan" and category not in DEV_TOOLING:
+            starter = None
+        if category == "pi-agent":
+            starter, agent = None, worktree_of(where.get(pid))
         processes.append({
             "pid": pid,
             "mb": round(mem[pid]),
             "cat": category,
             "label": label_for(category, command),
             "worktree": worktree_of(where.get(pid)),
-            "agent": agent_of(pid),
+            "agent": agent,
+            "starter": starter,
         })
+    killed = []
+    for p in processes:
+        if p["cat"] in TEST_RUNNERS and p["mb"] >= KILL_TEST_MB:
+            try:
+                os.kill(p["pid"], 15)
+            except ProcessLookupError:
+                continue
+            killed.append(p)
+            notify(f"Stopped {p['cat']} using {p['mb'] // 1024} GB in {p['worktree'] or '?'} (limit {KILL_TEST_MB // 1024} GB)")
     now = dt.datetime.now().astimezone()
     record = {"ts": now.isoformat(timespec="seconds"), **system_stats(), "procs": processes}
+    if killed:
+        record["killed"] = killed
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     path = STATE_DIR / f"{now.date()}.jsonl"
     with path.open("a") as handle:
@@ -228,8 +275,14 @@ def report(day: str) -> str:
     def owner(p: dict) -> str:
         return p.get("agent") or p.get("worktree") or "(none)"
 
+    def starter(p: dict) -> str:
+        if p.get("starter"):
+            return p["starter"] + (f" in {p['agent']}" if p.get("agent") else "")
+        return f"pi in {p['agent']}" if p.get("agent") else ""
+
     by_cat = collections.defaultdict(lambda: {"gbh": 0.0, "peak": 0.0, "peak_n": 0})
     by_owner = collections.defaultdict(float)
+    by_starter = collections.defaultdict(float)
     per_proc: dict[tuple, dict] = {}
     for s in samples:
         cat_total = collections.Counter()
@@ -238,6 +291,7 @@ def report(day: str) -> str:
             cat_total[p["cat"]] += p["mb"]
             cat_count[p["cat"]] += 1
             by_owner[owner(p)] += p["mb"] * hours / 1024
+            by_starter[(p.get("starter") or ("pi" if p.get("agent") else "other"))] += p["mb"] * hours / 1024
             key = (p["pid"], p["label"])
             rec = per_proc.setdefault(key, {**p, "peak": 0, "first_mb": p["mb"], "first": s["ts"], "n": 0})
             rec["peak"] = max(rec["peak"], p["mb"])
@@ -262,17 +316,19 @@ def report(day: str) -> str:
         f"In use {worst['used_gb']:.1f} GB (compressed {worst['compressed_gb']:.1f}), swap {worst['swap_gb']:.1f} GB, "
         f"pressure level {worst['pressure']}.",
         "",
-        "| GB | What | Worktree | Started by agent in |",
+        "| GB | What | Worktree | Started by |",
         "|---:|---|---|---|",
     ]
     for p in sorted(worst["procs"], key=lambda p: -p["mb"])[:12]:
-        lines.append(f"| {gb(p['mb'])} | {p['cat']}: `{p['label'][:60]}` | {p['worktree'] or ''} | {p.get('agent') or ''} |")
+        lines.append(f"| {gb(p['mb'])} | {p['cat']}: `{p['label'][:60]}` | {p['worktree'] or ''} | {starter(p)} |")
     lines += ["", "## By category", "", "| Category | GB-hours | Peak GB | Processes at peak |", "|---|---:|---:|---:|"]
     for cat, e in sorted(by_cat.items(), key=lambda kv: -kv[1]["gbh"])[:12]:
         lines.append(f"| {cat} | {e['gbh']:.1f} | {gb(e['peak'])} | {e['peak_n']} |")
     lines += ["", "## By worktree (agent's worktree when an agent started it)", "", "| Worktree | GB-hours |", "|---|---:|"]
     for name, gbh in sorted(by_owner.items(), key=lambda kv: -kv[1])[:12]:
         lines.append(f"| {name} | {gbh:.1f} |")
+    lines += ["", "## By what started it (GB-hours; \"other\" includes apps and system)", ""]
+    lines.append(", ".join(f"{name} {gbh:.1f}" for name, gbh in sorted(by_starter.items(), key=lambda kv: -kv[1])))
     lines += ["", "## Biggest single processes", "", "| Peak GB | What | Worktree | Alive |", "|---:|---|---|---|"]
     for p in sorted(per_proc.values(), key=lambda p: -p["peak"])[:10]:
         lines.append(f"| {gb(p['peak'])} | {p['cat']}: `{p['label'][:60]}` | {p['worktree'] or ''} | "
@@ -286,6 +342,10 @@ def report(day: str) -> str:
                          f"{gb(p['first_mb'])} → {gb(p['last_mb'])} GB, {p['first'][11:16]}–{p['last'][11:16]}")
     else:
         lines.append("- none")
+    killed = [(s["ts"], p) for s in samples for p in s.get("killed", [])]
+    lines += ["", f"## Stopped by the watchdog (test runners over {KILL_TEST_MB // 1024} GB)", ""]
+    lines += [f"- {ts[11:16]} {p['cat']} {gb(p['mb'])} GB in {p['worktree'] or '?'} ({starter(p) or 'unknown starter'})"
+              for ts, p in killed] or ["- none"]
     text = "\n".join(lines) + "\n"
     (STATE_DIR / f"{day}.md").write_text(text)
     return text

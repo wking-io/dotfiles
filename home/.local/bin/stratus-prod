@@ -18,8 +18,12 @@
 # the cap first stops an idle one. A server is idle when no browser is
 # connected, no pi process works in its worktree, and it is older than
 # STRATUS_PROD_IDLE_MINUTES (default 30). --reap stops idle servers and any
-# server above STRATUS_PROD_MAX_GB (default 10) with no browser connected.
-# STRATUS_PROD_LEAN=1 serves without dev source maps (about 20% less memory).
+# server above STRATUS_PROD_MAX_GB (default 10) with no browser connected. It
+# also stops abandoned servers: no browser for STRATUS_PROD_ABANDONED_HOURS
+# (default 4), even with a pi session open in the worktree (a pi session left
+# open kept one alive 42 h at 6 GB).
+# STRATUS_PROD_LEAN=1 serves without dev source maps. Opt-in only: it saved
+# 20% in a headless test but not in real use (memwatch, 2026-11-03).
 #
 # Ports live in ~/.local/state/stratus-prod/ports.json. The main checkout keeps
 # 7445 (the Vite default); worktrees get the next free port above the highest
@@ -39,6 +43,8 @@ PORT_RANGE=100
 MAX_SERVERS="${STRATUS_PROD_MAX:-3}"
 IDLE_MINUTES="${STRATUS_PROD_IDLE_MINUTES:-30}"
 MAX_GB="${STRATUS_PROD_MAX_GB:-10}"
+ABANDONED_HOURS="${STRATUS_PROD_ABANDONED_HOURS:-4}"
+LAST_BROWSER_DIR="$STATE_DIR/last-browser"
 REX_BUNDLED="$HOME/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex"
 
 mkdir -p "$STATE_DIR"
@@ -111,6 +117,17 @@ is_idle() {
   [ "$(browser_connections "$port" "$pid")" -eq 0 ] &&
     [ "$(pi_sessions_in "$dir")" -eq 0 ] &&
     [ "$(age_minutes "$pid")" -ge "$IDLE_MINUTES" ]
+}
+
+# Minutes since a browser was last connected (or since the server started, if
+# later). --reap records the last time it saw a browser in $LAST_BROWSER_DIR/<port>.
+minutes_without_browser() {
+  local port="$1" pid="$2" now started seen
+  now=$(date +%s)
+  started=$((now - $(age_minutes "$pid") * 60))
+  seen=$(stat -f %m "$LAST_BROWSER_DIR/$port" 2>/dev/null || echo 0)
+  [ "$seen" -gt "$started" ] || seen=$started
+  echo $(((now - seen) / 60))
 }
 
 # Two pi sessions can start at once; serialize port assignment with mkdir.
@@ -213,7 +230,9 @@ make_room() {
 
 # STRATUS_PROD_LEAN=1 (set by the pi extension for agent sessions): serve without
 # dev source maps. Vite's bundled dev forces output.sourcemap = true, so a plugin
-# turns it off in Rolldown's output step; measured 3.5 -> 2.8 GB per server.
+# turns it off in Rolldown's output step. Headless test: 3.5 -> 2.8 GB per
+# server. Real use (memwatch 2026-11-03): lean servers still reached 8-29 GB,
+# because memory grows with the pages visited, so this is opt-in only.
 # The wrapper lives in .vite-cache (git-ignored). Not under node_modules: Vite loads
 # configs there as dependencies, which used 5.4 GB and stalled reloads in testing.
 lean_config() {
@@ -288,10 +307,14 @@ reap() {
     mb=$(memory_mb "$pid")
     browsers=$(browser_connections "$port" "$pid")
     reason=
-    if is_idle "$port" "$pid" "$dir"; then
+    if [ "$browsers" -gt 0 ]; then
+      mkdir -p "$LAST_BROWSER_DIR" && touch "$LAST_BROWSER_DIR/$port"
+    elif is_idle "$port" "$pid" "$dir"; then
       reason="idle (no browser, no pi session, up $(age_minutes "$pid")m)"
-    elif [ "$browsers" -eq 0 ] && [ "$mb" -gt $((MAX_GB * 1024)) ]; then
+    elif [ "$mb" -gt $((MAX_GB * 1024)) ]; then
       reason="$((mb / 1024)) GB with no browser connected (limit ${MAX_GB} GB)"
+    elif [ "$(minutes_without_browser "$port" "$pid")" -ge $((ABANDONED_HOURS * 60)) ]; then
+      reason="abandoned (no browser for $(minutes_without_browser "$port" "$pid")m, limit ${ABANDONED_HOURS} h)"
     fi
     if [ -n "$reason" ]; then
       stop_server "$port" "$pid" "$dir"
@@ -318,7 +341,7 @@ case "${1:-}" in
   --config-path) lean_config "$(worktree_root "${2:-.}")" ;;
   --stop) stop_one "${2:-.}" ;;
   --auto) start_one "${2:-.}" ;; # kept for older callers
-  -h | --help) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//' ;;
+  -h | --help) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//' ;;
   -*) die "unknown option $1 (see --help)" ;;
   *) start_one "${1:-.}" ;;
 esac
