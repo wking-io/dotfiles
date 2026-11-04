@@ -8,6 +8,7 @@ import {
 	evaluateCloudflareDeploymentCommand,
 	findsCloudflarePolicyMutation,
 	parseCloudflareDeploymentPolicy,
+	withoutTextHeredocBodies,
 	type CloudflareDeploymentPolicy,
 } from "../cloudflare-deployment-allowlist.ts";
 
@@ -861,6 +862,36 @@ test("still fails closed for deployments hidden by the same relaxations", () => 
 		'bash -c "pnpm deploy $ENV"',
 		'echo "pnpm deploy $ENV" | sh',
 		'git log -1 && pnpm "deploy" $X',
+	])
+		assert.equal(decide(command, cwd, policy)._tag, "block", command);
+});
+
+// Retro 2026-11-03: `python3 - <<'EOF'` file edits were blocked because the script text mentioned
+// deploys (crit main.tsx edit) or held an apostrophe ("unterminated shell quote", backlog update).
+test("allows quoted stdin scripts that only edit files", () => {
+	const cwd = makeJsonWorkerProject();
+	const policy = makePolicy({});
+	for (const command of [
+		"cd /tmp && python3 - <<'EOF'\np='main.tsx'; s=open(p).read()\ns=s.replace('deploy()', 'ensureFramesAccess()')\nopen(p,'w').write(s)\nEOF",
+		"cd /tmp && python3 - \"$F\" <<'EOF'\nnote = \"The commit hook's install touched it; the deploy flow is unchanged\"\nEOF\ngrep -c x /tmp/f",
+		"python3 - <<'EOF'\nnotes = 'wrangler pages + release.mjs (real deploy)'\nEOF",
+		"node --input-type=module - <<'EOF'\nimport { readFileSync } from 'node:fs';\nconsole.log(readFileSync('deploy.md', 'utf8'))\nEOF",
+	])
+		assert.equal(decide(command, cwd, policy)._tag, "unrelated", command);
+});
+
+test("keeps stdin scripts that can run programs, and still blocks shell-visible deploys", () => {
+	for (const command of [
+		"python3 - <<'EOF'\nimport subprocess\nsubprocess.run(['pnpm', 'deploy'])\nEOF",
+		"python3 - <<'EOF'\nimport os; os.system('pnpm deploy')\nEOF",
+		"node - <<'EOF'\nrequire('child_process').execSync('pnpm deploy')\nEOF",
+		"python3 - <<EOF\nprint('$(pnpm deploy)')\nEOF",
+	])
+		assert.equal(withoutTextHeredocBodies(command), command, command);
+	const cwd = makeJsonWorkerProject();
+	const policy = makePolicy({});
+	for (const command of [
+		"python3 script.py <<'EOF'\npnpm deploy\nEOF",
 	])
 		assert.equal(decide(command, cwd, policy)._tag, "block", command);
 });

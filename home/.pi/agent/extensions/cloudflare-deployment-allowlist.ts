@@ -418,7 +418,32 @@ const DEPLOY_LIKE_TASK_NAME = /deploy(?!ment)|destroy/i;
 /** Heredoc consumers that treat the body as text (MR descriptions, notes), never as commands. */
 const TEXT_HEREDOC_CONSUMERS = new Set(["cat", "tee", "git", "glab", "gh", "jq", "wc", "grep", "rg"]);
 
-/** Drops heredoc bodies fed to text-only consumers, so prose about deploys is not read as a deploy. */
+/** Interpreters whose stdin heredoc (`python3 - <<'EOF'`) is a file-editing script, not shell. */
+const SCRIPT_HEREDOC_INTERPRETERS = new Set(["python", "python3", "node"]);
+
+/**
+ * Script bodies that can run other programs or code, so a deploy could hide inside them. Without one,
+ * the script can only read and write files; naming `wrangler` in a string cannot deploy.
+ */
+const SCRIPT_EXECUTION_PRIMITIVE =
+	/\b(?:subprocess|os\s*\.\s*(?:system|popen|exec\w*|spawn\w*)|pty|shlex|child_process|exec(?:File)?Sync|spawn(?:Sync)?|execa|Bun\s*\.\s*spawn|Deno\s*\.\s*Command|__import__|importlib|eval|exec|import\s*\()\b/;
+
+/**
+ * True for `python3 - [args] <<'EOF'` and `node [--options] - <<'EOF'`: a quoted delimiter (no shell
+ * expansion in the body), the script read from stdin, and a body with no SCRIPT_EXECUTION_PRIMITIVE.
+ * These are the agent's in-place file edits; their source text is not a shell command.
+ */
+function isInertScriptHeredoc(words: readonly string[], quote: string, body: readonly string[]): boolean {
+	if (quote === "" || !SCRIPT_HEREDOC_INTERPRETERS.has(executableName(words[0] ?? ""))) return false;
+	const readsStdin =
+		words.includes("-") || words.slice(1).every((word) => word.startsWith("-") && !/^-[ce]$/.test(word));
+	return readsStdin && !body.some((line) => SCRIPT_EXECUTION_PRIMITIVE.test(line));
+}
+
+/**
+ * Drops heredoc bodies fed to text-only consumers, and inert stdin scripts (isInertScriptHeredoc), so
+ * prose or source code that mentions deploys is not read as a deploy.
+ */
 export function withoutTextHeredocBodies(command: string): string {
 	const lines = command.split("\n");
 	const kept: string[] = [];
@@ -431,9 +456,16 @@ export function withoutTextHeredocBodies(command: string): string {
 		if (/[|`]|\$\(/.test(heredoc[4] ?? "")) continue;
 		const segment = (heredoc[1] ?? "").split(/&&|\|\||;|\|/).at(-1) ?? "";
 		const words = segment.trim().split(/\s+/).filter((word) => !/^[A-Za-z_]\w*=/.test(word));
-		if (!TEXT_HEREDOC_CONSUMERS.has(executableName(words[0] ?? ""))) continue;
 		const delimiter = heredoc[3];
-		while (index + 1 < lines.length && (lines[index + 1] ?? "").trim() !== delimiter) index += 1;
+		let end = index + 1;
+		while (end < lines.length && (lines[end] ?? "").trim() !== delimiter) end += 1;
+		const body = lines.slice(index + 1, end);
+		if (
+			!TEXT_HEREDOC_CONSUMERS.has(executableName(words[0] ?? "")) &&
+			!isInertScriptHeredoc(words, heredoc[2] ?? "", body)
+		)
+			continue;
+		index = end - 1;
 	}
 	return kept.join("\n");
 }
