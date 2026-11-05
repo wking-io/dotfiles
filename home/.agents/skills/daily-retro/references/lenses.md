@@ -78,3 +78,43 @@ only through `/skill:` commands, so zero model loads is expected for them.
 Find one or two moves worth keeping (a brief that let a tangent finish with
 no follow-ups, a first-pass MR that needed no edits). Note what made them work
 so proposals don't regress them.
+
+## 8. Design blog candidates → posts and prototypes
+
+The internal design blog (`gitlab.cfdata.org/nanda/design-blog`, local
+`~/Developer/work/design-blog`, `.bare` worktree layout) shares design work
+with other designers in two forms:
+
+- **Post**: `src/blog/<slug>/index.mdx`, a write-up of a decision, approach
+  or lesson. Examples: `2026-09-17-instant-dash-navigations`,
+  `consolidating-versions-deployments-and-previews`.
+- **Prototype**: `src/prototypes/<slug>/`, an interactive Kumo piece in the
+  feed. Examples: `worker-issues-tab`, `dlp-empty-state-loading`, and the
+  user's "Disabled state previews": a before/after slider of the Workers
+  Issues enable cover, built from staging vs the !47971 change.
+
+Digest: sessions that shipped or explored visible UI, plus the window's MRs:
+`glab api --hostname gitlab.cfdata.org "merge_requests?author_username=wking&state=all&updated_after=<window start>&per_page=100"`.
+
+Look for work a designer on another team would want to see:
+
+- A visible UI change with real before/after screenshots (deseng-ship MRs)
+  → a before/after prototype.
+- A pattern decided, or an inventory across Dash (for example the audit
+  that found six different gated-state patterns) → a post.
+- A Crit prototype or design exploration with an open question → a
+  prototype that asks for feedback.
+- A migration or improvement with a lesson others can reuse (Kumo card
+  migrations, navigation speed) → a post.
+
+Bug fixes with no visible change, and tooling or infra work, stay out unless
+they change how designers work.
+
+Before proposing, check the blog's current content
+(`git -C ~/Developer/work/design-blog/main fetch -q && git -C ~/Developer/work/design-blog/main ls-tree --name-only origin/main src/blog/ src/prototypes/`)
+and `blog-candidates.md` in `RETRO_HOME`, so each candidate is new.
+
+Each candidate records: title, kind (post | prototype), one line on why
+another designer cares, sources (session and time, MR link, screenshot or
+Crit link), and what is ready vs missing. At most 3 per run; "nothing today"
+is a valid result.

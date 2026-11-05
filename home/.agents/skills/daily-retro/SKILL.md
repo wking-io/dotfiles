@@ -19,6 +19,8 @@ only, because it quotes work content):
   source of truth for what was tried. Format is in that file's header.
 - `metrics.jsonl`: one line of daily metrics, written by the digest script.
 - `reports/YYYY-MM-DD.md`: one report per run.
+- `blog-candidates.md`: work proposed for the internal design blog, with
+  status, so a candidate is offered once. Format is in that file's header.
 
 Changes themselves live in the dotfiles repo (`~/.dotfiles`), so every
 applied improvement is a commit:
@@ -46,7 +48,8 @@ before editing a skill or AGENTS.md.
    Read the whole digest. Done when you have read every section; if it is
    large, read it in chunks rather than sampling.
 
-2. **Load memory.** Read `backlog.md` and the last 7 lines of `metrics.jsonl`.
+2. **Load memory.** Read `backlog.md`, `blog-candidates.md` and the last 7
+   lines of `metrics.jsonl`.
    Also read the newest `~/.local/state/worktree-sweep/*.md` (the nightly
    worktree sweep). In the report, list the worktrees it removed, and flag kept
    ones that look abandoned (closed without merging, or no MR and idle) for
@@ -95,10 +98,13 @@ before editing a skill or AGENTS.md.
    backlog format.
 
 6. **Report.** Write `reports/YYYY-MM-DD.md`: metrics vs the 7-day trend,
-   verification results, ranked proposals, and a short "what went well"
-   (patterns worth keeping). Then show the user the proposals as a numbered
-   list with one line each and ask which to apply. Done when the user has
-   answered (`all`, numbers, or `none`).
+   verification results, ranked proposals, design blog candidates (lens 8),
+   and a short "what went well" (patterns worth keeping). Append new blog
+   candidates to `blog-candidates.md` as `proposed`. Then show the user the
+   proposals as a numbered list with one line each, and the blog candidates
+   as a second list lettered A, B, C, and ask which to apply and which to
+   draft. Done when the user has answered both (`all`, numbers or letters,
+   or `none`).
 
 7. **Apply.** For each approved item, make the change at its target path,
    test what is testable (run the script, `/reload`-able syntax, extension
@@ -107,6 +113,13 @@ before editing a skill or AGENTS.md.
    items `applied` with the commit sha and date; mark declined ones
    `rejected` with the user's reason. Large changes (a new extension, team
    repo work) go to a background tab via `spawn-tangent` instead.
+   For each approved blog candidate, write a brief (sources, kind, what the
+   post or prototype should show, the closest existing sibling in the blog)
+   and hand it to the orchestrator of the `design-blog` Rex session when
+   `rex window ls -s design-blog` finds one, else via `spawn-tangent`. The
+   draft lives on its own worktree branch; a post keeps `pubDate` empty so it
+   shows only in dev. Pushing and MRs wait for the user. Mark the candidate
+   `drafting`, or `declined` with the user's reason.
    Then bring running pi tabs up to date: pi processes keep the skills and
    extensions they started with, so a fix lands only after `/reload`. For
    each block in `rex window ls -s "$REX_SESSION" --json`, capture it
