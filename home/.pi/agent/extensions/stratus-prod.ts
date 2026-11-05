@@ -52,8 +52,10 @@ export function stratusProdPromptSection(state: StratusProdState): string {
 	const lines = [
 		"## Local prod Dash server for this worktree",
 		`- URL: ${state.url} (local build of ${state.worktree}, proxied to production). Rex tab when running: \`${state.tab}\`.`,
-		"- It is not started automatically: each server uses 7-16 GB of RAM. Start it only when you need the browser (screenshots, visual checks):",
-		`  \`stratus-prod ${state.worktree}\`. It reports the server if one is already running. Wait until \`rex capture\` of the tab shows \`Local: ${state.url}/\` with no \`Build error\` after it.`,
+		"- It is not started automatically. Start it only when you need the browser:",
+		`  - Screenshots and visual checks: \`stratus-prod --static ${state.worktree}\` builds once (~30 s), serves the build in a few hundred MB, and returns when it listens. After editing files, \`stratus-prod --rebuild ${state.worktree}\` and reload.`,
+		`  - Interactive work with HMR: \`stratus-prod ${state.worktree}\` (a dev server, 7-45 GB). Wait until \`rex capture\` of the tab shows \`Local: ${state.url}/\` with no \`Build error\` after it.`,
+		"  Either reports the server if one is already running; a worktree runs one mode at a time.",
 		`- Stop it when you're done: \`stratus-prod --stop ${state.worktree}\`. Idle servers are also stopped automatically; \`stratus-prod --status\` lists them.`,
 		"- DASH_BASE and STRATUS_DASH_PORT are already exported to bash. Never use another worktree's port: it serves that agent's branch.",
 		"- Every local server and the user's own dash.cloudflare.com share one production session. Never log out, sign out, or visit a logout URL on localhost: that ends the session for every agent and for the user, who then has to sign in again.",

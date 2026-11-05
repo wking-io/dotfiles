@@ -4,6 +4,8 @@
 #
 # Usage:
 #   stratus-prod [WORKTREE_DIR]   start (or report) the server for a worktree (default: cwd's worktree)
+#   stratus-prod --static [DIR]   build the worktree's Dash once and serve the build (for screenshots)
+#   stratus-prod --rebuild [DIR]  rebuild a running static server's files in place (keeps the session)
 #   stratus-prod --stop [DIR]     stop the server for a worktree and close its Rex tab
 #   stratus-prod --status         every running server: port, memory, browsers, pi sessions, age
 #   stratus-prod --reap           stop idle or oversized servers (run every 10 min by launchd)
@@ -31,6 +33,15 @@
 # one agent cannot log everyone out (see vite_config_for).
 # STRATUS_PROD_LEAN=1 serves without dev source maps. Opt-in only: it saved
 # 20% in a headless test but not in real use (memwatch, 2026-11-03).
+# Static mode (--static) runs `vite build` in the foreground, then serves the
+# output with `vite preview` on the same port, with the same production proxy,
+# cookie sync, Access token and Chrome User-Agent as dev mode (see
+# static_config_for). No HMR: after editing files, run --rebuild. Static
+# servers count toward STRATUS_PROD_MAX, show MODE static in --status, and
+# --reap treats them like dev servers. Measured 2026-11-05 on the main checkout
+# (staging 9c39be3df8d), same 20-page Burrito Bot crawl: static built in 28-33 s
+# (build peak ~9 GB footprint) and the server went 207 MB -> 341 MB peak; the
+# dev server went 573 MB -> 42 GB.
 #
 # Ports live in ~/.local/state/stratus-prod/ports.json. The main checkout keeps
 # 7445 (the Vite default); worktrees get the next free port above the highest
@@ -249,40 +260,51 @@ make_room() {
 #   - With STRATUS_PROD_LEAN=1, serves without dev source maps. Opt-in only: a
 #     headless test saved 20%, but in real use (memwatch 2026-11-03) lean servers
 #     still reached 8-29 GB, because memory grows with the pages visited.
+# TypeScript for the `matchChromeUserAgent` plugin both wrapper configs use.
+user_agent_plugin_source() {
+  local chrome_major user_agent=""
+  chrome_major=$(defaults read "/Applications/Google Chrome.app/Contents/Info" CFBundleShortVersionString 2>/dev/null | cut -d. -f1 || true)
+  if [ -n "$chrome_major" ]; then
+    user_agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$chrome_major.0.0.0 Safari/537.36"
+  fi
+  cat <<PLUGIN
+// Your installed Google Chrome's User-Agent; empty if Chrome was not found.
+const chromeUserAgent = '$user_agent';
+
+const useChromeUserAgent = server => {
+  server.middlewares.use((req, _res, next) => {
+    const userAgent = req.headers['user-agent'];
+    if (chromeUserAgent) {
+      req.headers['user-agent'] = chromeUserAgent;
+    } else if (userAgent?.includes('HeadlessChrome/')) {
+      req.headers['user-agent'] = userAgent.replace('HeadlessChrome/', 'Chrome/');
+    }
+    next();
+  });
+};
+
+const matchChromeUserAgent = {
+  name: 'stratus-prod-match-chrome-user-agent',
+  // Middleware added in these hooks runs before Vite's proxy, which locks the first User-Agent.
+  configureServer: useChromeUserAgent,
+  configurePreviewServer: useChromeUserAgent
+};
+PLUGIN
+}
+
 vite_config_for() {
-  local dir="$1" wrapper_dir lean_plugin="" chrome_major user_agent=""
+  local dir="$1" wrapper_dir lean_plugin=""
   wrapper_dir="$dir/src/apps/dash/.vite-cache/stratus-prod"
   mkdir -p "$wrapper_dir"
   if [ "${STRATUS_PROD_LEAN:-0}" = 1 ]; then
     lean_plugin="{ name: 'stratus-prod-no-dev-sourcemap', outputOptions: options => ({ ...options, sourcemap: false }) },"
-  fi
-  chrome_major=$(defaults read "/Applications/Google Chrome.app/Contents/Info" CFBundleShortVersionString 2>/dev/null | cut -d. -f1 || true)
-  if [ -n "$chrome_major" ]; then
-    user_agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$chrome_major.0.0.0 Safari/537.36"
   fi
   cat >"$wrapper_dir/vite.local.mts" <<WRAPPER
 // Written by ~/.local/bin/stratus-prod; see vite_config_for there for why.
 import { defineConfig, mergeConfig } from 'vite';
 import devConfig from '../../vite/vite.dev.mts';
 
-// Your installed Google Chrome's User-Agent; empty if Chrome was not found.
-const chromeUserAgent = '$user_agent';
-
-const matchChromeUserAgent = {
-  name: 'stratus-prod-match-chrome-user-agent',
-  // Middleware added here runs before Vite's proxy, which locks the first User-Agent.
-  configureServer(server) {
-    server.middlewares.use((req, _res, next) => {
-      const userAgent = req.headers['user-agent'];
-      if (chromeUserAgent) {
-        req.headers['user-agent'] = chromeUserAgent;
-      } else if (userAgent?.includes('HeadlessChrome/')) {
-        req.headers['user-agent'] = userAgent.replace('HeadlessChrome/', 'Chrome/');
-      }
-      next();
-    });
-  }
-};
+$(user_agent_plugin_source)
 
 export default defineConfig(async env => {
   const base = typeof devConfig === 'function' ? await devConfig(env) : devConfig;
@@ -293,6 +315,92 @@ export default defineConfig(async env => {
 WRAPPER
   rm -f "$wrapper_dir/vite.lean.mts"
   echo .vite-cache/stratus-prod/vite.local.mts
+}
+
+# Static mode writes two more wrapper configs next to vite.local.mts:
+#   - vite.static-build.mts: Stratus's production build (vite/vite.build.mts),
+#     without source maps, but with dev mode's browser defines (.envrc.json
+#     "development": NODE_ENV, GATES_ENV, Sentry off, ...), so the page shows the
+#     same gates and dev-only UI as dev mode, and errors on localhost stay out of
+#     production Sentry.
+#   - vite.static.mts: Stratus's `vite preview` config (vite/vite.preview.mts,
+#     used by `pnpm preview:vite`), which already adds the production proxy,
+#     Access token and cookie sync, plus the same User-Agent plugin as dev mode.
+# Builds go to $STATIC_OUT_DIR.next and replace $STATIC_OUT_DIR when done.
+# `vite preview` reads files from disk per request, so --rebuild needs no restart.
+STATIC_OUT_DIR=.vite-cache/stratus-prod/dist
+
+static_config_for() {
+  local dir="$1" wrapper_dir
+  wrapper_dir="$dir/src/apps/dash/.vite-cache/stratus-prod"
+  mkdir -p "$wrapper_dir"
+  cat >"$wrapper_dir/vite.static-build.mts" <<WRAPPER
+// Written by ~/.local/bin/stratus-prod; see static_config_for there for why.
+import { defineConfig, mergeConfig } from 'vite';
+import { makeEnvrcDefineConfig } from '../../vite/makeEnvrcDefineConfig';
+import { makeBuildConfig } from '../../vite/vite.build.mts';
+
+export default defineConfig(() =>
+  mergeConfig(makeBuildConfig('production'), {
+    define: { __DEV__: true, ...makeEnvrcDefineConfig('development') },
+    build: { sourcemap: false }
+  })
+);
+WRAPPER
+  cat >"$wrapper_dir/vite.static.mts" <<WRAPPER
+// Written by ~/.local/bin/stratus-prod; see static_config_for there for why.
+import { defineConfig, mergeConfig } from 'vite';
+import { makePreviewConfig } from '../../vite/vite.preview.mts';
+
+$(user_agent_plugin_source)
+
+export default defineConfig(async () =>
+  mergeConfig(await makePreviewConfig(), {
+    build: { outDir: '$STATIC_OUT_DIR' },
+    plugins: [matchChromeUserAgent]
+  })
+);
+WRAPPER
+}
+
+# Static servers are `vite preview` processes started with vite.static.mts.
+is_static_server() {
+  [[ "$(ps -o command= -p "$1" 2>/dev/null || true)" == *vite.static.mts* ]]
+}
+
+server_mode() { if is_static_server "$1"; then echo static; else echo dev; fi; }
+
+# Builds the worktree's Dash into $STATIC_OUT_DIR in the foreground. The full
+# output goes to $STATE_DIR/builds/<worktree>.log; on failure its tail is shown.
+build_static() {
+  local dir="$1" app log node_bin started status=0
+  app="$dir/src/apps/dash"
+  log="$STATE_DIR/builds/$(basename "$dir").log"
+  node_bin=$(command -v node)
+  mkdir -p "$STATE_DIR/builds"
+  static_config_for "$dir"
+  echo "building $(basename "$dir") (a few minutes; log: $log)"
+  started=$(date +%s)
+  # Same steps as Stratus's `build:staging:local-evidence`: bake the nav without
+  # network (--ensure), then build. MEDIC_SKIP_BUILD_GRAPH=1 skips the Medic
+  # route analysis, as `verify:production-assets` does.
+  (
+    cd "$app" &&
+      rm -rf "$STATIC_OUT_DIR.next" &&
+      "$node_bin" ci-scripts/universal-nav/bake-peer-nav.mjs --ensure &&
+      NODE_ENV=production MEDIC_SKIP_BUILD_GRAPH=1 NODE_OPTIONS=--max_old_space_size=8192 \
+        "$node_bin" node_modules/vite/bin/vite.js build --config .vite-cache/stratus-prod/vite.static-build.mts \
+        --mode production --outDir "$STATIC_OUT_DIR.next" --emptyOutDir &&
+      rm -rf "$STATIC_OUT_DIR.old" &&
+      { [ ! -e "$STATIC_OUT_DIR" ] || mv "$STATIC_OUT_DIR" "$STATIC_OUT_DIR.old"; } &&
+      mv "$STATIC_OUT_DIR.next" "$STATIC_OUT_DIR" &&
+      rm -rf "$STATIC_OUT_DIR.old"
+  ) >"$log" 2>&1 || status=$?
+  if [ $status -ne 0 ]; then
+    tail -40 "$log" >&2
+    die "build failed for $(basename "$dir") (exit $status; full log: $log)"
+  fi
+  echo "built $(basename "$dir") in $(($(date +%s) - started))s"
 }
 
 # Runs "$@" with output shown as usual, copying sign-in lines (proxy:, vses2:,
@@ -356,26 +464,36 @@ for time, server, kind in sorted(timeline, key=lambda event: event[0])[-60:]:
 PY
 }
 
+# Returns 1 when the port is free. Otherwise reports the running server and
+# returns 0 when it is this worktree's in the wanted mode, or dies.
+check_port() {
+  local dir="$1" port="$2" mode="$3" owner running
+  owner=$(listener_cwd "$port") || return 1
+  [ "$owner" = "$dir/src/apps/dash" ] || die "port $port is taken by $owner; fix $PORTS_FILE"
+  running=$(server_mode "$(listener_pid "$port")")
+  if [ "$running" != "$mode" ]; then
+    die "prod:$(basename "$dir") already runs in $running mode on port $port; stop it first with \`stratus-prod --stop $dir\`"
+  fi
+  echo "prod:$(basename "$dir") already running ($mode): https://localhost:$port/"
+}
+
+ensure_room() {
+  if ! make_room; then
+    echo "stratus-prod: $MAX_SERVERS servers already running and none is idle (dev servers use 7-16 GB each):" >&2
+    print_status >&2
+    die "stop one with \`stratus-prod --stop <worktree>\`, or raise STRATUS_PROD_MAX"
+  fi
+}
+
 start_one() {
-  local dir port name owner node_bin vite_config
+  local dir port name node_bin vite_config
   dir=$(worktree_root "$1")
   [ -d "$dir/node_modules/.pnpm" ] || die "$dir has no node_modules; run pnpm install there first"
   port=$(port_for "$dir")
   name="prod:$(basename "$dir")"
 
-  if owner=$(listener_cwd "$port"); then
-    if [ "$owner" = "$dir/src/apps/dash" ]; then
-      echo "$name already running: https://localhost:$port/"
-      return 0
-    fi
-    die "port $port is taken by $owner; fix $PORTS_FILE"
-  fi
-
-  if ! make_room; then
-    echo "stratus-prod: $MAX_SERVERS servers already running and none is idle (each uses 7-16 GB):" >&2
-    print_status >&2
-    die "stop one with \`stratus-prod --stop <worktree>\`, or raise STRATUS_PROD_MAX"
-  fi
+  ! check_port "$dir" "$port" dev || return 0
+  ensure_room
 
   [ -n "${REX_SESSION:-}" ] || die "REX_SESSION is not set; run inside Rex"
   node_bin=$(command -v node)
@@ -397,17 +515,73 @@ start_one() {
     | jq -r --arg n "$name" --arg p "$port" '"\($n) started (block \(.block_ids[0])): https://localhost:\($p)/"'
 }
 
+# Static mode: build in the foreground, then serve the build from a Rex tab and
+# wait until it listens. Same environment and auth log as start_one.
+start_static() {
+  local dir port name node_bin block tries=0
+  dir=$(worktree_root "$1")
+  [ -d "$dir/node_modules/.pnpm" ] || die "$dir has no node_modules; run pnpm install there first"
+  port=$(port_for "$dir")
+  name="prod:$(basename "$dir")"
+
+  ! check_port "$dir" "$port" static || return 0
+  [ -n "${REX_SESSION:-}" ] || die "REX_SESSION is not set; run inside Rex"
+  # Check the cap before spending minutes on the build, and again after it.
+  ensure_room
+  build_static "$dir"
+  ! check_port "$dir" "$port" static || return 0
+  ensure_room
+  node_bin=$(command -v node)
+
+  mkdir -p "$AUTH_LOG_DIR"
+  block=$(rex_cli window new -s "$REX_SESSION" "$name" -c "$dir" --keep-open --focus=false --json -- \
+    env BROWSER=none DASH_TARGET_URL=https://dash.cloudflare.com \
+    STRATUS_AUTH_DEBUG=true MEDIC_SKIP_BUILD_GRAPH=1 \
+    AUTH_LOG_DIR="$AUTH_LOG_DIR" AUTH_LOG_NAME="$(basename "$dir")" \
+    bash -c "$AUTH_LOG_PIPELINE" stratus-prod \
+    "$node_bin" src/apps/dash/vite/dev-wrapper.mjs \
+    "$node_bin" node_modules/vite/bin/vite.js preview --config .vite-cache/stratus-prod/vite.static.mts \
+    --port "$port" --strictPort | jq -r '.block_ids[0]')
+  # The proxy reads Chrome cookies and the Access token at startup (~10-30 s).
+  until [ -n "$(listener_pid "$port")" ]; do
+    tries=$((tries + 1))
+    [ $tries -le 120 ] || die "$name did not start listening on $port within 2 min; see \`rex capture -b $block\`"
+    sleep 1
+  done
+  echo "$name started (static, block $block): https://localhost:$port/"
+}
+
+rebuild_static() {
+  local dir port pid
+  dir=$(worktree_root "$1")
+  port=$(port_for "$dir")
+  pid=$(listener_pid "$port")
+  if [ -n "$pid" ] && ! is_static_server "$pid"; then
+    die "prod:$(basename "$dir") runs in dev mode (HMR picks up edits); --rebuild is for --static servers"
+  fi
+  build_static "$dir"
+  if [ -n "$pid" ]; then
+    echo "reload https://localhost:$port/ to see the new build"
+  else
+    echo "no static server is running for it; start one with \`stratus-prod --static $dir\`"
+  fi
+}
+
 print_status() {
   local port pid dir
-  printf '%-6s %-8s %-9s %-4s %-6s %s\n' PORT MEMORY BROWSERS PI AGE WORKTREE
+  local mb
+  printf '%-6s %-7s %-8s %-9s %-4s %-6s %s\n' PORT MODE MEMORY BROWSERS PI AGE WORKTREE
   dev_servers | while read -r port pid dir; do
-    printf '%-6s %-8s %-9s %-4s %-6s %s\n' "$port" "$(( $(memory_mb "$pid") / 1024 ))G" \
+    mb=$(memory_mb "$pid")
+    # Static servers stay well under 1 GB; show them in MB.
+    if [ "$mb" -ge 1024 ]; then mb="$((mb / 1024))G"; else mb="${mb}M"; fi
+    printf '%-6s %-7s %-8s %-9s %-4s %-6s %s\n' "$port" "$(server_mode "$pid")" "$mb" \
       "$(browser_connections "$port" "$pid")" "$(pi_sessions_in "$dir")" "$(age_minutes "$pid")m" "$(basename "$dir")"
   done
 }
 
 reap() {
-  local port pid dir mb browsers reason
+  local port pid dir mb browsers reason mode
   find "$AUTH_LOG_DIR" -name '*.log' -mtime +14 -delete 2>/dev/null || true
   dev_servers | while read -r port pid dir; do
     mb=$(memory_mb "$pid")
@@ -423,8 +597,9 @@ reap() {
       reason="abandoned (no browser for $(minutes_without_browser "$port" "$pid")m, limit ${ABANDONED_HOURS} h)"
     fi
     if [ -n "$reason" ]; then
+      mode=$(server_mode "$pid")
       stop_server "$port" "$pid" "$dir"
-      echo "$(date '+%F %T') stopped prod:$(basename "$dir") (port $port): $reason" | tee -a "$REAP_LOG"
+      echo "$(date '+%F %T') stopped prod:$(basename "$dir") ($mode, port $port): $reason" | tee -a "$REAP_LOG"
     fi
   done
 }
@@ -447,8 +622,10 @@ case "${1:-}" in
   --url) echo "https://localhost:$(port_for "$(worktree_root "${2:-.}")")" ;;
   --config-path) vite_config_for "$(worktree_root "${2:-.}")" ;;
   --stop) stop_one "${2:-.}" ;;
+  --static) start_static "${2:-.}" ;;
+  --rebuild) rebuild_static "${2:-.}" ;;
   --auto) start_one "${2:-.}" ;; # kept for older callers
-  -h | --help) sed -n '2,37p' "$0" | sed 's/^# \{0,1\}//' ;;
+  -h | --help) sed -n '2,48p' "$0" | sed 's/^# \{0,1\}//' ;;
   -*) die "unknown option $1 (see --help)" ;;
   *) start_one "${1:-.}" ;;
 esac
