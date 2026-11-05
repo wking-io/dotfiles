@@ -99,6 +99,15 @@ Then add the MR URL as a comment on the Jira ticket.
 
 Done when the MR URL is returned, its title, labels, and squash settings are verified with `glab api projects/5762/merge_requests/<iid>`, and the Jira comment exists.
 
+### Review bot
+
+The `gsa_claude` bot reviews every push about a minute after the pipeline starts: one "OpenCode Code Review" summary note, then one `**[WARNING]**` note per finding. After opening the MR and after every later push:
+
+1. Poll `glab api "projects/5762/merge_requests/<iid>/notes?sort=desc&per_page=30"` every 30 s, for up to 5 min, until a `gsa_claude` "OpenCode Code Review" note newer than the push appears.
+2. For each `gsa_claude` `[WARNING]` note newer than the push, verify the claim against the code. If it holds, fix it on the branch and push (which starts this loop again). If it does not, reply in that note's discussion with the evidence (file:line, test output).
+
+Done when every warning newer than the last push is either fixed or answered. List them in the report.
+
 ## 6. Report
 
-Reply with the ticket, MR link, the localhost URL and sidebar path for the change, how to test it, and any follow-ups. Spin follow-ups off with `spawn-tangent` only when the user asks.
+Reply with the ticket, MR link, the localhost URL and sidebar path for the change, how to test it, the review-bot warnings you fixed or answered, and any follow-ups. Spin follow-ups off with `spawn-tangent` only when the user asks.
