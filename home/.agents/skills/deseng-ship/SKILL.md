@@ -46,7 +46,7 @@ Done when the API returns a `DESENG-####` key.
 - Branch `<git-email-user>/DESENG-####` from `origin/staging`. Carry the fix over with `git checkout -b <branch> origin/staging`.
 - Stage **only the files you changed**. The worktree often has unrelated edits; leave them unstaged.
 - Commit per the `commit` skill: `fix(DESENG-####): <imperative summary>`, a short body with the cause, then the `get-co-authors` trailers.
-- `git push -u origin <branch>`. pnpm `401`/`ERR_PNPM_META_FETCH_FAIL` noise from the hook's auto-install is unrelated; the push is fine when git prints `[new branch]`.
+- `git push -u origin <branch>`. The push is fine when git prints `[new branch]`. If the hook's auto-install prints pnpm `401`/`ERR_PNPM_META_FETCH_FAIL`, the cached registry token is missing or expired: the `npm-token-shims/pnpm` wrapper only reads the cache. Ask the user to run `npm-token` in fish.
 
 Done when the branch exists on `origin` with exactly the fix commit.
 

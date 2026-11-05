@@ -1,0 +1,16 @@
+#!/bin/bash
+# pnpm shim: export NPM_TOKEN for Cloudflare's private npm registry, then run
+# the Vite+ pnpm shim. pnpm's auth.ini references the literal ${NPM_TOKEN};
+# without this, non-interactive shells (pi bash tool, git hooks) get 401s.
+#
+# Reads only cloudflared's cached Access token: `cloudflared access token`
+# exits non-zero when it is missing or expired and never opens a browser.
+# The token lives only in this process tree's environment, never on disk.
+# Interactive login: run `npm-token` in fish.
+if [ -z "${NPM_TOKEN:-}" ] && command -v cloudflared >/dev/null 2>&1; then
+  if npm_token=$(cloudflared access token --app=https://registry.cloudflare-ui.com 2>/dev/null </dev/null) && [ -n "$npm_token" ]; then
+    export NPM_TOKEN="$npm_token"
+  fi
+  unset npm_token
+fi
+exec "$HOME/.local/share/vite-plus/bin/pnpm" "$@"

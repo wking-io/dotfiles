@@ -15,7 +15,7 @@ fish/
 │   ├── paths.fish      # PATH: .local/bin, .cargo/bin, .dotfiles, .opencode/bin
 │   ├── git.fish        # Git abbreviations init
 │   ├── brew.fish       # Homebrew setup
-│   ├── vite-plus.fish  # Sources Vite+ env
+│   ├── vite-plus.fish  # Vite+ PATH; puts ~/.local/share/npm-token-shims first
 │   ├── starship.fish   # Starship prompt init
 │   ├── secrets.fish    # Env tokens (GITIGNORED)
 │   └── ...             # Tool-specific (bun, fzf, pnpm, zoxide, rustup, orbstack, direnv)
@@ -103,7 +103,7 @@ fish/
 | `nato <text>` | Convert text to NATO phonetic alphabet |
 | `rn` | Right now — current time + calendar |
 | `mcd <dir>` | mkdir -p + cd |
-| `npm-token` | Export `NPM_TOKEN` for Cloudflare's private npm registry (cached `cloudflared` token, login fallback; never written to disk) |
+| `npm-token` | Export `NPM_TOKEN` for Cloudflare's private npm registry (cached `cloudflared` token, login fallback; never written to disk). Non-interactive shells don't need it: `~/.local/share/npm-token-shims/pnpm` (ahead of the Vite+ bin on PATH) exports `NPM_TOKEN` from the cached token per call when it's unset, and never logs in |
 | `freshignore` | Re-apply .gitignore (rm --cached, re-add, commit) |
 | `h2` / `summit` / `cbsudo` | Project helpers (Shopify Hydrogen, summit dev stack, Crunchy Bridge sudo) |
 
