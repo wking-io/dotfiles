@@ -120,6 +120,7 @@ type CachedPackageScripts = {
 	readonly fingerprint: string;
 	readonly name: string | undefined;
 	readonly scripts: Readonly<Record<string, unknown>> | undefined;
+	readonly workspaces: unknown;
 	readonly unreadable: boolean;
 };
 
@@ -751,7 +752,13 @@ function loadCachedPackageScripts(
 	try {
 		fingerprint = fileFingerprint(packagePath);
 	} catch {
-		return { fingerprint: "missing", name: undefined, scripts: undefined, unreadable: true };
+		return {
+			fingerprint: "missing",
+			name: undefined,
+			scripts: undefined,
+			workspaces: undefined,
+			unreadable: true,
+		};
 	}
 	const cached = cache?.packageScripts.get(packagePath);
 	if (cached?.fingerprint === fingerprint) return cached;
@@ -765,13 +772,55 @@ function loadCachedPackageScripts(
 				isStringRecord(manifest) && typeof manifest.name === "string" ? manifest.name : undefined,
 			scripts:
 				isStringRecord(manifest) && isStringRecord(manifest.scripts) ? manifest.scripts : undefined,
+			workspaces: isStringRecord(manifest) ? manifest.workspaces : undefined,
 			unreadable: false,
 		};
 	} catch {
-		loaded = { fingerprint, name: undefined, scripts: undefined, unreadable: true };
+		loaded = {
+			fingerprint,
+			name: undefined,
+			scripts: undefined,
+			workspaces: undefined,
+			unreadable: true,
+		};
 	}
 	cache?.packageScripts.set(packagePath, loaded);
 	return loaded;
+}
+
+function validateWorkspacePatterns(
+	sourcePath: string,
+	rawPatterns: readonly string[],
+): Result<readonly string[], CloudflareDeploymentBlocked> {
+	const patterns: string[] = [];
+	for (const pattern of rawPatterns) {
+		// Each `*` must be a whole path segment matching one directory level; `**`, partial
+		// wildcards, negations, and paths outside the workspace are not interpreted.
+		if (
+			pattern.startsWith("!") ||
+			isAbsolute(pattern) ||
+			/[$?!{}[\]]/.test(pattern) ||
+			pattern
+				.replace(/^\.\//, "")
+				.replace(/\/$/, "")
+				.split("/")
+				.some(
+					(segment) =>
+						segment === "" ||
+						segment === "." ||
+						segment === ".." ||
+						(segment.includes("*") && segment !== "*"),
+				)
+		) {
+			return blocked(
+				`script resolution cannot safely interpret workspace package pattern ${JSON.stringify(pattern)} in ${sourcePath}.`,
+			);
+		}
+		patterns.push(pattern.replace(/^\.\//, "").replace(/\/$/, ""));
+	}
+	return patterns.length === 0
+		? blocked(`script resolution found no static package patterns in ${sourcePath}.`)
+		: { _tag: "ok", value: patterns };
 }
 
 function readPnpmWorkspacePatterns(
@@ -796,33 +845,49 @@ function readPnpmWorkspacePatterns(
 		if (!inPackages || /^\s*(?:#|$)/.test(line)) continue;
 		const match = line.match(/^\s*-\s*(?:"([^"]+)"|'([^']+)'|([^#\s]+))\s*(?:#.*)?$/);
 		const pattern = match?.[1] ?? match?.[2] ?? match?.[3];
-		// Each `*` must be a whole path segment matching one directory level; `**`, partial
-		// wildcards, negations, and paths outside the workspace are not interpreted.
-		if (
-			pattern === undefined ||
-			pattern.startsWith("!") ||
-			isAbsolute(pattern) ||
-			/[$?!{}[\]]/.test(pattern) ||
-			pattern
-				.replace(/\/$/, "")
-				.split("/")
-				.some(
-					(segment) =>
-						segment === "" ||
-						segment === "." ||
-						segment === ".." ||
-						(segment.includes("*") && segment !== "*"),
-				)
-		) {
+		if (pattern === undefined)
 			return blocked(
 				`script resolution cannot safely interpret workspace package pattern ${JSON.stringify(line.trim())}.`,
 			);
-		}
-		patterns.push(pattern.replace(/\/$/, ""));
+		patterns.push(pattern);
 	}
-	return patterns.length === 0
-		? blocked(`script resolution found no static package patterns in ${workspacePath}.`)
-		: { _tag: "ok", value: patterns };
+	return validateWorkspacePatterns(workspacePath, patterns);
+}
+
+/**
+ * Nearest package.json with a `workspaces` field (npm, yarn, and bun workspaces).
+ * Returns undefined when none exists; a malformed `workspaces` field blocks.
+ */
+function findPackageJsonWorkspace(
+	cwd: string,
+	cache: DeploymentEvaluationCache | undefined,
+): Result<{ readonly root: string; readonly patterns: readonly string[] } | undefined, CloudflareDeploymentBlocked> {
+	let current = resolve(cwd);
+	while (true) {
+		const packagePath = join(current, "package.json");
+		if (existsSync(packagePath)) {
+			const manifest = loadCachedPackageScripts(packagePath, cache);
+			if (manifest.unreadable) return blocked(`script resolution cannot read or parse ${packagePath}.`);
+			if (manifest.workspaces !== undefined) {
+				const raw = manifest.workspaces;
+				const list = Array.isArray(raw)
+					? raw
+					: isStringRecord(raw) && Array.isArray(raw.packages)
+						? raw.packages
+						: undefined;
+				if (list === undefined || !list.every((entry) => typeof entry === "string"))
+					return blocked(
+						`script resolution requires "workspaces" in ${packagePath} to be a static string array.`,
+					);
+				const patterns = validateWorkspacePatterns(packagePath, list);
+				if (patterns._tag === "err") return patterns;
+				return { _tag: "ok", value: { root: current, patterns: patterns.value } };
+			}
+		}
+		const parent = dirname(current);
+		if (parent === current) return { _tag: "ok", value: undefined };
+		current = parent;
+	}
 }
 
 function workspacePackagePaths(
@@ -873,15 +938,25 @@ function resolveWorkspacePackagePath(
 	filter: string,
 	cache: DeploymentEvaluationCache | undefined,
 ): Result<string, CloudflareDeploymentBlocked> {
+	let workspaceRoot: string;
+	let patterns: readonly string[];
 	const workspacePath = findFileUpward(cwd, ["pnpm-workspace.yaml"]);
-	if (workspacePath === undefined)
-		return blocked(
-			`script resolution cannot apply workspace filter ${JSON.stringify(filter)} without pnpm-workspace.yaml.`,
-		);
-	const patterns = readPnpmWorkspacePatterns(workspacePath);
-	if (patterns._tag === "err") return patterns;
-	const workspaceRoot = dirname(workspacePath);
-	const candidates = workspacePackagePaths(workspaceRoot, patterns.value);
+	if (workspacePath !== undefined) {
+		const pnpmPatterns = readPnpmWorkspacePatterns(workspacePath);
+		if (pnpmPatterns._tag === "err") return pnpmPatterns;
+		workspaceRoot = dirname(workspacePath);
+		patterns = pnpmPatterns.value;
+	} else {
+		const packageWorkspace = findPackageJsonWorkspace(cwd, cache);
+		if (packageWorkspace._tag === "err") return packageWorkspace;
+		if (packageWorkspace.value === undefined)
+			return blocked(
+				`script resolution cannot apply workspace filter ${JSON.stringify(filter)} without pnpm-workspace.yaml or package.json "workspaces".`,
+			);
+		workspaceRoot = packageWorkspace.value.root;
+		patterns = packageWorkspace.value.patterns;
+	}
+	const candidates = workspacePackagePaths(workspaceRoot, patterns);
 	if (candidates._tag === "err") return candidates;
 	const matches: string[] = [];
 	for (const candidate of candidates.value) {

@@ -539,6 +539,42 @@ test("resolves complete pnpm workspace deployment script chains", () => {
 	}
 });
 
+test("resolves npm --workspace filters through package.json workspaces", () => {
+	const root = mkdtempSync(join(tmpdir(), "cloudflare-npm-workspace-"));
+	const tool = join(root, "extensions", "tool");
+	const site = join(root, "extensions", "site");
+	mkdirSync(tool, { recursive: true });
+	mkdirSync(site, { recursive: true });
+	writeFileSync(
+		join(root, "package.json"),
+		JSON.stringify({
+			name: "npm-root",
+			workspaces: ["extensions/*"],
+			scripts: {
+				check: "npm run check --workspace=tool && npm run check --workspace extensions/site",
+				ship: "npm run deploy --workspace=site",
+			},
+		}),
+	);
+	writeFileSync(
+		join(tool, "package.json"),
+		JSON.stringify({ name: "tool", scripts: { check: "tsc --noEmit && node --test" } }),
+	);
+	writeFileSync(
+		join(site, "package.json"),
+		JSON.stringify({ name: "site", scripts: { check: "tsc", deploy: "wrangler deploy" } }),
+	);
+	const policy = makeAlchemyPolicy([]);
+	try {
+		assert.equal(decide("npm run check", root, policy)._tag, "unrelated");
+		const ship = decide("npm run ship", root, policy);
+		assert.equal(ship._tag, "block");
+		if (ship._tag === "block") assert.match(ship.reason, /no Wrangler config found from .*extensions\/site/);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
 function makeNestedAlchemyWorkspace(): {
 	readonly root: string;
 	readonly siteApp: string;
