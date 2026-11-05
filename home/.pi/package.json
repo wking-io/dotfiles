@@ -14,7 +14,8 @@
     "test:continue-after-compaction": "node --import tsx --test agent/extensions/tests/continue-after-compaction.test.ts",
     "test:save-md": "npm run test --workspace=pi-save-md-extension",
     "test:worker-configuration-guard": "node --import tsx --test agent/extensions/tests/worker-configuration-guard.test.ts",
-    "test:stratus-prod": "node --import tsx --test agent/extensions/tests/stratus-prod.test.ts"
+    "test:stratus-prod": "node --import tsx --test agent/extensions/tests/stratus-prod.test.ts",
+    "test:orchestrator-short-commands": "node --import tsx --test agent/extensions/tests/orchestrator-short-commands.test.ts"
   },
   "dependencies": {
     "@earendil-works/pi-ai": "^1.4.0",
