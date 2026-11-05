@@ -424,9 +424,11 @@ const SCRIPT_HEREDOC_INTERPRETERS = new Set(["python", "python3", "node"]);
 /**
  * Script bodies that can run other programs or code, so a deploy could hide inside them. Without one,
  * the script can only read and write files; naming `wrangler` in a string cannot deploy.
+ * `exec`, `eval`, `spawn` and `import` count only as calls (`exec(`), so prose such as "pnpm exec"
+ * inside a Jira or MR payload string is not mistaken for code.
  */
 const SCRIPT_EXECUTION_PRIMITIVE =
-	/\b(?:subprocess|os\s*\.\s*(?:system|popen|exec\w*|spawn\w*)|pty|shlex|child_process|exec(?:File)?Sync|spawn(?:Sync)?|execa|Bun\s*\.\s*spawn|Deno\s*\.\s*Command|__import__|importlib|eval|exec|import\s*\()\b/;
+	/\b(?:subprocess|os\s*\.\s*(?:system|popen|exec\w*|spawn\w*)|pty|shlex|child_process|exec(?:File)?Sync|execa|Bun\s*\.\s*spawn|Deno\s*\.\s*Command|__import__|importlib)\b|\b(?:spawn\w*|eval|exec\w*|import)\s*\(/;
 
 /**
  * True for `python3 - [args] <<'EOF'` and `node [--options] - <<'EOF'`: a quoted delimiter (no shell
@@ -528,8 +530,25 @@ export function withoutTextArguments(command: string): string {
 
 /** Conservative deployment hint for commands the tokenizer cannot resolve statically. */
 function mentionsPossibleDeployment(command: string): boolean {
-	const code = withoutTextHeredocBodies(command);
+	const code = withoutHelpInvocations(withoutTextHeredocBodies(command));
 	return mentionsCloudflareDeployment(code) || STANDALONE_DEPLOY_WORD.test(withoutTextArguments(code));
+}
+
+/**
+ * Drops shell segments that only print CLI help (`npx wrangler deploy --help 2>&1 | grep route`), so
+ * piping or redirecting help text is not read as an ambiguous deploy. Segments with command
+ * substitution keep their text, since the substituted command could be anything, and so do segments
+ * with a bare `--`, after which `-h` goes to a script (`npm run deploy -- -h`) that may ignore it.
+ */
+function withoutHelpInvocations(command: string): string {
+	return command
+		.split(/(\n|;|&&|\|\||\|)/)
+		.map((segment) =>
+			/(?:^|\s)(?:--help|-h)(?=\s|$)/.test(segment) && !/\$\(|`|(?:^|\s)--(?=\s|$)/.test(segment)
+				? ""
+				: segment,
+		)
+		.join("");
 }
 
 /** Expands a leading `~` the way the shell does for unquoted `cd ~/path` and `--dir ~/path`. */
@@ -1878,7 +1897,7 @@ function evaluateCloudflareDeploymentCommandWithCache(
 		shellSegments.some(
 			(segment) => segment.precedingSeparator === "|" || segment.precedingSeparator === "||",
 		) &&
-		mentionsCloudflareDeployment(withoutTextHeredocBodies(command))
+		mentionsCloudflareDeployment(withoutHelpInvocations(withoutTextHeredocBodies(command)))
 	)
 		return {
 			_tag: "block",
@@ -2011,7 +2030,7 @@ function evaluateCloudflareDeploymentCommandWithCache(
 		const segmentCommand = segment.join(" ");
 		if (
 			segment.some((token) => ["<", "<<", "&"].includes(token)) &&
-			mentionsCloudflareDeployment(segmentCommand)
+			mentionsCloudflareDeployment(withoutHelpInvocations(segmentCommand))
 		) {
 			return {
 				_tag: "block",

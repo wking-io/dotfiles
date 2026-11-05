@@ -896,6 +896,30 @@ test("keeps stdin scripts that can run programs, and still blocks shell-visible 
 		assert.equal(decide(command, cwd, policy)._tag, "block", command);
 });
 
+// Retro 2026-11-04: a Jira payload script was blocked because its prose said "pnpm exec", and
+// `npx wrangler deploy --help` was blocked when its output was piped or redirected.
+test("allows prose that names exec and piped CLI help", () => {
+	const cwd = makeJsonWorkerProject();
+	const policy = makePolicy({});
+	for (const command of [
+		"P=$(mktemp); python3 - \"$P\" <<'EOF'\nimport json,sys\ndesc = 'The install pnpm exec runs before deploy rewrites the lock'\njson.dump({'d': desc}, open(sys.argv[1], 'w'))\nEOF\ncloudflared access curl https://jira.example/rest/api/2/issue --data @\"$P\"",
+		'npx wrangler deploy --help 2>&1 | grep -iE "domain|route" ; git status --short',
+		'npx wrangler deploy --help > /tmp/wd-help.txt 2>&1; grep -i route /tmp/wd-help.txt',
+	])
+		assert.equal(decide(command, cwd, policy)._tag, "unrelated", command);
+	for (const command of [
+		"python3 - <<'EOF'\nexec(open('deploy.py').read())\nEOF",
+		"node - <<'EOF'\neval(\"require('child_' + 'process')\")\nEOF",
+	])
+		assert.equal(withoutTextHeredocBodies(command), command, command);
+	for (const command of [
+		"npx wrangler deploy 2>&1 | tail -5",
+		"npx wrangler deploy --help | cat; npx wrangler deploy | tail -1",
+		"npm run deploy -- -h | cat",
+	])
+		assert.equal(decide(command, cwd, policy)._tag, "block", command);
+});
+
 // Retro 2026-11-02: `npm run [-s] test:cloudflare-deployment-allowlist` was blocked because
 // "deployment" contains "deploy" and npm's `-s` flag was an unsupported runner option.
 test("resolves silent package scripts whose names only mention deployments", () => {
