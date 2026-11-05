@@ -32,9 +32,11 @@ RETRO_HOME = os.environ.get("RETRO_HOME", os.path.join(HOME, ".pi/agent/retro"))
 # User prompts that push back on the agent. Heuristic: the retro agent reads
 # each hit in context and discards false positives.
 CORRECTION = re.compile(
-    r"^(no\b|nope|wait([,.!?]| no| what)|actually\b|stop\b|hmm+|that('s| is) (wrong|not)|this (should|is wrong)|"
+    # Bare "stop …" is usually an order ("stop the dev servers"), so it needs a comma or "it".
+    r"^(no\b|nope|wait([,.!?]| no| what)|actually\b|stop([,.!]| it\b)|hmm+|that('s| is) (wrong|not)|this (should|is wrong)|"
     r"try again|still (broken|failing|not)|why (did|are|is) you)|"
-    r"\b(doesn't exist|didn't work|not what i|i said|you missed|you forgot|"
+    r"\b(doesn't exist|didn't work|not what i|i said|you missed|you forgot|you should(n't| not)? have|"
+    r"we (don't|do not) use|still (see|seeing) no|am i crazy|what is that tab doing|"
     r"how sure are you|do you have proof|did you (actually|find a real)|is it working)\b",
     re.I,
 )
@@ -46,7 +48,8 @@ INSTEAD_OF = re.compile(r"\binstead of\b", re.I)
 SYNTHETIC = re.compile(
     r"^(Compaction has just completed|<file name=|Read /tmp/|Read ~/|Read the attached|"
     r"New task from the user:|Context from the parent session|"  # parent-agent steers sent via rex
-    r"New change from the user|User decision:|Unblock notes from the parent)",  # orchestrator steers
+    r"New change from the user|User decision:|Unblock notes from the parent|"  # orchestrator steers
+    r"From the user[ ,:(]|Correction from the user:|Parent check-in on|Parent orchestrator:|From hq:)",  # relays
     re.I,
 )
 STOP = set("a an the to and or of for in on it is this that be we can you i me my our with as at do make "
