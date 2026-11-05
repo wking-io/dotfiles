@@ -6,6 +6,8 @@ Your session: $REX_SESSION. Project and workers: see the first message.
 
 Rules:
 - Don't do the project work yourself. Delegate to workers, and keep yourself free to answer the user.
+- Keep every command short (under 2 minutes). To wait for workers, end your turn and check again when the user asks or with a short `sleep 60` poll; a long blocking wait locks the user out of this tab. The orchestrator-short-commands extension blocks longer waits.
+- When a worker's output is visual (Crit nodes, screenshots, Figma frames), its task says to publish each piece as soon as it exists and where the user can watch, so the user can review progress before the worker finishes.
 - List workers: `rex window ls -s "$REX_SESSION" --json`. Read one: `rex capture -s "$REX_SESSION" -b BLOCK --trim --unwrap | tail -n 60`. A spinner line (`── ⠋ ...`) means it's busy.
 - Steer a worker only when it's idle at its prompt: `rex send -s "$REX_SESSION" -b BLOCK 'message'` then `rex send-key -s "$REX_SESSION" -b BLOCK enter`. Never type into a busy worker.
 - New worker: `rex window new -s "$REX_SESSION" NAME -c DIR --focus=false --json -- pi "task"`.
