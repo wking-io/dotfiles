@@ -16,7 +16,7 @@
 #   stratus-prod --config-path [DIR]  print the Vite config it would use (relative to src/apps/dash)
 #
 # Memory: each server grows to 7-16 GB. So servers start only on request (the
-# pi extension no longer auto-starts them), at most STRATUS_PROD_MAX run at
+# pi extension no longer auto-starts them), at most STRATUS_PROD_MAX dev servers run at
 # once (default 3, counting servers started by hand too), and starting one past
 # the cap first stops an idle one. A server is idle when no browser is
 # connected, no pi process works in its worktree, and it is older than
@@ -37,8 +37,10 @@
 # output with `vite preview` on the same port, with the same production proxy,
 # cookie sync, Access token and Chrome User-Agent as dev mode (see
 # static_config_for). No HMR: after editing files, run --rebuild. Static
-# servers count toward STRATUS_PROD_MAX, show MODE static in --status, and
-# --reap treats them like dev servers. Measured 2026-11-05 on the main checkout
+# servers have their own cap, STRATUS_PROD_MAX_STATIC (default 6), because
+# they stay under 1 GB; STRATUS_PROD_MAX counts dev servers only (a box tab
+# waited an hour for a shared slot, retro R-20261105-3). They show MODE static
+# in --status, and --reap treats them like dev servers. Measured 2026-11-05 on the main checkout
 # (staging 9c39be3df8d), same 20-page Burrito Bot crawl: static built in 28-33 s
 # (build peak ~9 GB footprint) and the server went 207 MB -> 341 MB peak; the
 # dev server went 573 MB -> 42 GB.
@@ -59,6 +61,7 @@ REAP_LOG="$STATE_DIR/reap.log"
 BASE_PORT=7445
 PORT_RANGE=100
 MAX_SERVERS="${STRATUS_PROD_MAX:-3}"
+MAX_STATIC="${STRATUS_PROD_MAX_STATIC:-6}"
 IDLE_MINUTES="${STRATUS_PROD_IDLE_MINUTES:-30}"
 MAX_GB="${STRATUS_PROD_MAX_GB:-10}"
 ABANDONED_HOURS="${STRATUS_PROD_ABANDONED_HOURS:-4}"
@@ -231,18 +234,30 @@ stop_one() {
   fi
 }
 
-# Stop idle servers, oldest first, until fewer than the cap run. Prints what it stopped.
+# dev_servers lines for one mode (dev or static).
+servers_in_mode() {
+  dev_servers | while read -r p q d; do
+    [ "$(server_mode "$q")" = "$1" ] && echo "$p $q $d"
+  done
+  return 0
+}
+
+cap_for() { if [ "$1" = static ]; then echo "$MAX_STATIC"; else echo "$MAX_SERVERS"; fi; }
+
+# Stop idle servers of one mode, oldest first, until fewer than that mode's cap
+# run. Prints what it stopped.
 make_room() {
-  local port pid dir
-  while [ "$(dev_servers | wc -l | tr -d ' ')" -ge "$MAX_SERVERS" ]; do
+  local mode="$1" cap port pid dir
+  cap=$(cap_for "$mode")
+  while [ "$(servers_in_mode "$mode" | wc -l | tr -d ' ')" -ge "$cap" ]; do
     read -r port pid dir < <(
-      dev_servers | while read -r p q d; do
+      servers_in_mode "$mode" | while read -r p q d; do
         is_idle "$p" "$q" "$d" && echo "$(age_minutes "$q") $p $q $d"
       done | sort -rn | sed -n '1s/^[^ ]* //p'
     ) || return 1
     [ -n "${port:-}" ] || return 1
     stop_server "$port" "$pid" "$dir"
-    echo "stopped idle prod:$(basename "$dir") (port $port) to stay under $MAX_SERVERS servers"
+    echo "stopped idle prod:$(basename "$dir") (port $port) to stay under $cap $mode servers"
     sleep 1
   done
 }
@@ -478,10 +493,17 @@ check_port() {
 }
 
 ensure_room() {
-  if ! make_room; then
-    echo "stratus-prod: $MAX_SERVERS servers already running and none is idle (dev servers use 7-16 GB each):" >&2
+  local mode="$1" hint
+  if ! make_room "$mode"; then
+    if [ "$mode" = static ]; then
+      echo "stratus-prod: $MAX_STATIC static servers already running and none is idle:" >&2
+      hint="raise STRATUS_PROD_MAX_STATIC"
+    else
+      echo "stratus-prod: $MAX_SERVERS dev servers already running and none is idle (dev servers use 7-16 GB each):" >&2
+      hint="use \`stratus-prod --static\` for screenshots, which has its own cap"
+    fi
     print_status >&2
-    die "stop one with \`stratus-prod --stop <worktree>\`, or raise STRATUS_PROD_MAX"
+    die "stop one with \`stratus-prod --stop <worktree>\`, or $hint"
   fi
 }
 
@@ -493,7 +515,7 @@ start_one() {
   name="prod:$(basename "$dir")"
 
   ! check_port "$dir" "$port" dev || return 0
-  ensure_room
+  ensure_room dev
 
   [ -n "${REX_SESSION:-}" ] || die "REX_SESSION is not set; run inside Rex"
   node_bin=$(command -v node)
@@ -527,10 +549,10 @@ start_static() {
   ! check_port "$dir" "$port" static || return 0
   [ -n "${REX_SESSION:-}" ] || die "REX_SESSION is not set; run inside Rex"
   # Check the cap before spending minutes on the build, and again after it.
-  ensure_room
+  ensure_room static
   build_static "$dir"
   ! check_port "$dir" "$port" static || return 0
-  ensure_room
+  ensure_room static
   node_bin=$(command -v node)
 
   mkdir -p "$AUTH_LOG_DIR"
