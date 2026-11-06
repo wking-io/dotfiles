@@ -34,9 +34,10 @@ RETRO_HOME = os.environ.get("RETRO_HOME", os.path.join(HOME, ".pi/agent/retro"))
 CORRECTION = re.compile(
     # Bare "stop …" is usually an order ("stop the dev servers"), so it needs a comma or "it".
     r"^(no\b|nope|wait([,.!?]| no| what)|actually\b|stop([,.!]| it\b)|hmm+|that('s| is) (wrong|not)|this (should|is wrong)|"
-    r"try again|still (broken|failing|not)|why (did|are|is) you)|"
+    r"try again|still (broken|failing|not)|why (did|are|is) you|why new\b)|"
     r"\b(doesn't exist|didn't work|not what i|i said|you missed|you forgot|you should(n't| not)? have|"
     r"we (don't|do not) use|still (see|seeing) no|am i crazy|what is that tab doing|"
+    r"can (we|they|you) (not |just )|(doesn't|does not) feel like|not human readable|should just be using|should be using|"
     r"how sure are you|do you have proof|did you (actually|find a real)|is it working)\b",
     re.I,
 )
