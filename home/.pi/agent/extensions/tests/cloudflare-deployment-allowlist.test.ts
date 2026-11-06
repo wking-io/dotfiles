@@ -184,6 +184,27 @@ test("allows only exact Wrangler Worker application/environment pairs", () => {
 	);
 });
 
+test("judges the command a rex pane launches, and treats pi prompts as text", () => {
+	const cwd = makeJsonWorkerProject();
+	const policy = makePolicy({ "example-api-staging-target": ["staging"] });
+	assert.equal(
+		decide(`rex run -s S -c ${cwd} --wait -- npx wrangler deploy --env staging`, tmpdir(), policy)._tag,
+		"allow",
+	);
+	for (const command of [
+		"rex run -s S --wait -- wrangler deploy --env staging",
+		"rex window new -s S Ship -c . --json -- wrangler deploy",
+		"rex split -s S -b B -c . -- bash -c 'wrangler deploy --env staging'",
+		'rex window new -s "$REX_SESSION" Ship -c . -- wrangler deploy',
+	])
+		assert.equal(decide(command, cwd, policy)._tag, "block", command);
+	for (const command of [
+		`rex window new -s "$REX_SESSION" "wrangler config reset" -c ${cwd} --focus=false --json -- pi "Does a later 'wrangler deploy' reset a Dash change?"`,
+		'pi --name x "Check whether wrangler deploy keeps vars" && echo "$PI_MODEL"',
+	])
+		assert.equal(decide(command, cwd, policy)._tag, "unrelated", command);
+});
+
 test("intercepts Vite+, pnpx, and package-manager wrappers", () => {
 	const cwd = makeJsonWorkerProject();
 	const policy = makePolicy({ "example-api-staging-target": ["staging"] });

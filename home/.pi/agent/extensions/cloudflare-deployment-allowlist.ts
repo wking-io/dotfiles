@@ -473,8 +473,45 @@ export function withoutTextHeredocBodies(command: string): string {
 	return kept.join("\n");
 }
 
-/** Commands whose quoted arguments are text (MR titles, commit messages), never commands. */
-const TEXT_ARGUMENT_COMMANDS = new Set(["git", "glab", "gh", "jq", "cat", "echo", "printf"]);
+/**
+ * Commands whose quoted arguments are text (MR titles, commit messages), never commands. A `pi`
+ * prompt is text for a child agent whose own bash calls pass through this guard.
+ */
+const TEXT_ARGUMENT_COMMANDS = new Set(["git", "glab", "gh", "jq", "cat", "echo", "printf", "pi"]);
+
+/**
+ * Index of the bare `--` in a Rex command that opens a pane running the words after it
+ * (`rex window new -s S Title -c dir -- pi "…"`, `rex split|run|new … -- cmd`), or undefined.
+ */
+function rexLauncherSeparatorIndex(words: readonly string[]): number | undefined {
+	if (executableName(words[0] ?? "") !== "rex") return undefined;
+	const launches =
+		["split", "run", "new"].includes(words[1] ?? "") ||
+		(words[1] === "window" && words[2] === "new");
+	const separator = words.indexOf("--");
+	return launches && separator !== -1 ? separator : undefined;
+}
+
+/** Drops quoted literals except `$(…)`, which may run anything. */
+function withoutQuotedLiterals(text: string): string {
+	return text
+		.replace(/'[^']*'/g, "''")
+		.replace(/"((?:\\.|[^"\\])*)"/g, (_quoted, body: string) =>
+			(body.match(/\$\([^)]*\)?/g) ?? []).join(" "),
+		);
+}
+
+function withoutTextArgumentsInSegment(part: string): string {
+	const words = part.trim().split(/\s+/).filter((word) => !/^[A-Za-z_]\w*=/.test(word));
+	// Rex titles and options before `--` are text; the launched command is judged on its own.
+	if (rexLauncherSeparatorIndex(words) !== undefined) {
+		const separator = part.search(/\s--(?=\s|$)/);
+		if (separator !== -1)
+			return `${withoutQuotedLiterals(part.slice(0, separator))} -- ${withoutTextArgumentsInSegment(part.slice(separator + 3))}`;
+	}
+	if (!TEXT_ARGUMENT_COMMANDS.has(executableName(words[0] ?? ""))) return part;
+	return withoutQuotedLiterals(part);
+}
 
 /** Pipe targets that only filter or display text; anything else may execute what it reads. */
 const TEXT_PIPE_SINKS = new Set(["tail", "head", "grep", "rg", "wc", "jq", "cat", "sort", "uniq", "cut", "tr", "tee"]);
@@ -518,21 +555,15 @@ export function withoutTextArguments(command: string): string {
 			if (index % 2 === 1) return part;
 			const pipedInto = parts[index + 1] === "|" ? (parts[index + 2] ?? "").trim().split(/\s+/)[0] : undefined;
 			if (pipedInto !== undefined && !TEXT_PIPE_SINKS.has(executableName(pipedInto))) return part;
-			const words = part.trim().split(/\s+/).filter((word) => !/^[A-Za-z_]\w*=/.test(word));
-			if (!TEXT_ARGUMENT_COMMANDS.has(executableName(words[0] ?? ""))) return part;
-			return part
-				.replace(/'[^']*'/g, "''")
-				.replace(/"((?:\\.|[^"\\])*)"/g, (_quoted, body: string) =>
-					(body.match(/\$\([^)]*\)?/g) ?? []).join(" "),
-				);
+			return withoutTextArgumentsInSegment(part);
 		})
 		.join("");
 }
 
 /** Conservative deployment hint for commands the tokenizer cannot resolve statically. */
 function mentionsPossibleDeployment(command: string): boolean {
-	const code = withoutHelpInvocations(withoutTextHeredocBodies(command));
-	return mentionsCloudflareDeployment(code) || STANDALONE_DEPLOY_WORD.test(withoutTextArguments(code));
+	const code = withoutTextArguments(withoutHelpInvocations(withoutTextHeredocBodies(command)));
+	return mentionsCloudflareDeployment(code) || STANDALONE_DEPLOY_WORD.test(code);
 }
 
 /**
@@ -2023,6 +2054,42 @@ function evaluateCloudflareDeploymentCommandWithCache(
 				}
 			}
 			currentCwd = resolve(currentCwd, expandHomePath(segment[1] ?? "."));
+			continue;
+		}
+
+		const rexSeparator = rexLauncherSeparatorIndex(segment);
+		if (rexSeparator !== undefined) {
+			const launched = withoutShellRedirections(segment.slice(rexSeparator + 1));
+			if (launched.length === 0 || executableName(launched[0] ?? "") === "pi") continue;
+			const rexOptions = segment.slice(0, rexSeparator);
+			const cwdFlag = rexOptions.findIndex((token) => token === "-c" || token === "--cwd");
+			const cwdValue =
+				cwdFlag === -1
+					? rexOptions.find((token) => token.startsWith("--cwd="))?.slice("--cwd=".length)
+					: rexOptions[cwdFlag + 1];
+			const nestedDecision = evaluateCloudflareDeploymentCommandWithCache(
+				launched.map((token) => `'${token.replaceAll("'", `'\\''`)}'`).join(" "),
+				{
+					...options,
+					cwd:
+						cwdValue === undefined ? currentCwd : resolve(currentCwd, expandHomePath(cwdValue)),
+					environmentVariables: currentEnvironment,
+				},
+				cache,
+				{ depth: resolution.depth + 1, activeScripts: resolution.activeScripts },
+			);
+			if (nestedDecision._tag === "block") return nestedDecision;
+			if (nestedDecision._tag === "allow") {
+				// Without -c the pane starts in the Rex session's directory, not necessarily this one.
+				if (cwdValue === undefined)
+					return {
+						_tag: "block",
+						reason: new CloudflareDeploymentBlocked(
+							"a deployment launched through rex must pass -c so its project directory is explicit.",
+						).message,
+					};
+				sawDeployment = true;
+			}
 			continue;
 		}
 
