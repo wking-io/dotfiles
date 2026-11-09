@@ -28,6 +28,18 @@ The user reviews for these; meet them on the first pass:
 - **MR text**: when scope changes, rewrite the description for the final
   scope.
 
+## Migrations (Kumo package migrations and similar sweeps)
+
+- **One MR per migration.** Ship a package migration (for example, removing
+  `@cloudflare/component-box`) as a single MR, not one per area or per
+  10–15 files. Large mechanical MRs are accepted here (Div → `div`, !46918,
+  700+ files).
+- **Orchestrate, don't do the work.** In Rex, the parent tab plans and hands
+  work to child tabs (`spawn-tangent`), including tooling fixes such as
+  codemods. Child tabs may split the work by area, but they commit to area
+  branches that one integration tab combines into the single MR branch; they
+  do not open their own MRs.
+
 ## Tangential work
 
 When you discover concrete, worthwhile work that is tangential or unrelated to
