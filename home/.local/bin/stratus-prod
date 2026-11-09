@@ -283,7 +283,14 @@ make_room() {
 #     ~/.pi/agent/rex-orchestration/briefs/vite-native-memory-findings.md.
 #   - With STRATUS_PROD_LEAN=1 (bundled mode only), serves without dev source
 #     maps, which halved bundled growth in that crawl.
-# TypeScript for the `matchChromeUserAgent` plugin both wrapper configs use.
+#   - Answers `DELETE /api/v4/user/sessions/current` itself with a 204 unless
+#     STRATUS_PROD_ALLOW_LOGOUT=1. Stratus's proxy forwards that logout with the
+#     vses2 it synced from your Chrome profile, which ends your real session on
+#     every server and on dash.cloudflare.com. Pages such as /login/apple send it
+#     on load: an agent's headless capture of that page signed out six servers
+#     and made you sign in again (2026-11-06 10:23).
+# TypeScript for the `matchChromeUserAgent` and `blockProductionLogout` plugins
+# both wrapper configs use.
 user_agent_plugin_source() {
   local chrome_major user_agent=""
   chrome_major=$(defaults read "/Applications/Google Chrome.app/Contents/Info" CFBundleShortVersionString 2>/dev/null | cut -d. -f1 || true)
@@ -312,6 +319,27 @@ const matchChromeUserAgent = {
   configureServer: useChromeUserAgent,
   configurePreviewServer: useChromeUserAgent
 };
+
+const allowProductionLogout = '${STRATUS_PROD_ALLOW_LOGOUT:-0}' === '1';
+
+const answerLogoutLocally = server => {
+  server.middlewares.use((req, res, next) => {
+    const pathname = (req.url ?? '').split('?')[0];
+    if (allowProductionLogout || req.method !== 'DELETE' || pathname !== '/api/v4/user/sessions/current') {
+      return next();
+    }
+    // "proxy:" puts this line in the stratus-prod sign-in log.
+    console.log('proxy: stratus-prod blocked a logout; your session stays signed in (STRATUS_PROD_ALLOW_LOGOUT=1 allows it)');
+    res.statusCode = 204;
+    res.end();
+  });
+};
+
+const blockProductionLogout = {
+  name: 'stratus-prod-block-production-logout',
+  configureServer: answerLogoutLocally,
+  configurePreviewServer: answerLogoutLocally
+};
 PLUGIN
 }
 
@@ -333,7 +361,7 @@ $(user_agent_plugin_source)
 export default defineConfig(async env => {
   const base = typeof devConfig === 'function' ? await devConfig(env) : devConfig;
   const merged = mergeConfig(base, {
-    plugins: [matchChromeUserAgent, ${lean_plugin}]
+    plugins: [matchChromeUserAgent, blockProductionLogout, ${lean_plugin}]
   });
   merged.experimental = { ...merged.experimental, bundledDev: ${bundled_dev} };
   return merged;
@@ -383,7 +411,7 @@ $(user_agent_plugin_source)
 export default defineConfig(async () =>
   mergeConfig(await makePreviewConfig(), {
     build: { outDir: '$STATIC_OUT_DIR' },
-    plugins: [matchChromeUserAgent]
+    plugins: [matchChromeUserAgent, blockProductionLogout]
   })
 );
 WRAPPER
@@ -457,6 +485,7 @@ kinds = {
     "refreshed": "Production authentication refreshed",
     "refresh failed": "refresh did not complete",
     "logout": "Production logout detected",
+    "blocked logout": "stratus-prod blocked a logout",
 }
 counts = collections.defaultdict(collections.Counter)
 timeline = []
@@ -468,7 +497,7 @@ for line in open(path, errors="replace"):
     for kind, needle in kinds.items():
         if needle in text:
             counts[server][kind] += 1
-            if kind in ("session expired", "logout", "waited for login"):
+            if kind in ("session expired", "logout", "blocked logout", "waited for login"):
                 timeline.append((time, server, kind))
     if "issuedVses2=true" in text:
         counts[server]["renewed cookie"] += 1
@@ -476,7 +505,7 @@ for line in open(path, errors="replace"):
     ua = re.search(r"Locked User-Agent: (.*)", text)
     if ua:
         counts[server]["UA " + ("HEADLESS" if "Headless" in ua.group(1) else "ok")] += 1
-columns = ["waited for login", "session expired", "refreshed", "refresh failed", "logout", "renewed cookie"]
+columns = ["waited for login", "session expired", "refreshed", "refresh failed", "logout", "blocked logout", "renewed cookie"]
 print(f"Sign-in events {day} ({path})\n")
 print(f"{'server':<40}" + "".join(f"{c:>17}" for c in columns))
 for server in sorted(counts):
