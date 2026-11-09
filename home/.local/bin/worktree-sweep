@@ -20,6 +20,12 @@ and listed with the reason:
 Removal is `git worktree remove` (never --force), then the local branch is
 deleted, then the worktree's stratus-prod port and marker are dropped.
 
+It also fast-forwards the Stratus main checkout to origin/staging when that
+checkout is clean and on staging. Pi sessions started there load Stratus's
+repo skills from it; 1848 commits behind, they read skills from a folder
+staging had already moved (.opencode/skills → .agents/skills, 2026-11-06).
+When it is dirty or on another branch, the report lists it under "Needs you".
+
 Usage: worktree-sweep [--dry-run] [--idle-hours N]
 Report: ~/.local/state/worktree-sweep/<date>.md (the daily retro reads it).
 A dry run writes $TMPDIR/worktree-sweep-dry-run.md instead, so it never
@@ -374,6 +380,30 @@ def stop_orphan_fsmonitor_daemons(dry_run: bool) -> int:
     return len(doomed)
 
 
+def refresh_stratus_main(dry_run: bool) -> str:
+    """Fast-forward the Stratus main checkout; return one report line."""
+    repo = STRATUS_MAIN
+    if not (repo / ".git").exists():
+        return f"- `{repo}`: not found"
+    fetch = git(repo, "fetch", "-q", "origin", "staging", timeout=300)
+    if fetch.returncode != 0:
+        return f"- `{repo}`: fetch failed: {fetch.stderr.strip()[:200]}"
+    branch = git(repo, "branch", "--show-current").stdout.strip()
+    behind = git(repo, "rev-list", "--count", "HEAD..origin/staging").stdout.strip() or "?"
+    if behind == "0":
+        return f"- `{repo}`: up to date with origin/staging"
+    dirty = [line for line in git(repo, "status", "--porcelain").stdout.splitlines() if line]
+    if branch != "staging" or dirty:
+        why = f"on {branch or 'detached HEAD'}" if branch != "staging" else f"{len(dirty)} uncommitted file(s)"
+        return f"- **Needs you**: `{repo}` is {behind} commits behind origin/staging and {why}, so sessions started there load stale repo skills"
+    if dry_run:
+        return f"- `{repo}`: would fast-forward {behind} commits"
+    merge = git(repo, "merge", "-q", "--ff-only", "origin/staging", timeout=300)
+    if merge.returncode != 0:
+        return f"- **Needs you**: `{repo}` fast-forward failed: {merge.stderr.strip()[:200]}"
+    return f"- `{repo}`: fast-forwarded {behind} commits to origin/staging"
+
+
 def free_gb() -> float:
     usage = shutil.disk_usage(HOME)
     return usage.free / 1024**3
@@ -425,8 +455,11 @@ def main() -> int:
         except subprocess.TimeoutExpired as error:
             print(f"worktree-sweep: {repo}: timed out ({error.cmd})", file=sys.stderr)
     orphans = stop_orphan_fsmonitor_daemons(args.dry_run)
+    main_checkout = refresh_stratus_main(args.dry_run)
     freed = free_gb() - before
     report = write_report(outcomes, args, freed)
+    with report.open("a") as handle:
+        handle.write(f"\n## Stratus main checkout\n\n{main_checkout}\n")
     if orphans:
         with report.open("a") as handle:
             verb = "Would stop" if args.dry_run else "Stopped"
