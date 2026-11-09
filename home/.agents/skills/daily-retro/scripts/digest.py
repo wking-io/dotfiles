@@ -33,18 +33,20 @@ RETRO_HOME = os.environ.get("RETRO_HOME", os.path.join(HOME, ".pi/agent/retro"))
 # each hit in context and discards false positives.
 CORRECTION = re.compile(
     # Bare "stop …" is usually an order ("stop the dev servers"), so it needs a comma or "it".
-    r"^(no\b|nope|wait([,.!?]| no| what)|actually\b|stop([,.!]| it\b)|hmm+|that('s| is) (wrong|not)|this (should|is wrong)|"
+    r"^(no([,.!]|\s+(that|this|it|not|don\'t|you|we|i)\b)|nope|wait([,.!?]| no| what)|actually\b|stop([,.!]| it\b)|hmm+|that('s| is) (wrong|not)|this (should|is wrong)|"
     r"try again|still (broken|failing|not)|why (did|are|is) you|why new\b)|"
     r"\b(doesn't exist|didn't work|not what i|i said|you missed|you forgot|you should(n't| not)? have|"
     r"we (don't|do not) use|still (see|seeing) no|am i crazy|what is that tab doing|"
     r"can (we|they|you) (not |just )|(doesn't|does not) feel like|not human readable|should just be using|should be using|"
+    r"(isn\'t|is not|wasn\'t) (a good|the right|right|correct|what i)|should(n\'t| not) \w+ until|"
     r"how sure are you|do you have proof|did you (actually|find a real)|is it working)\b",
     re.I,
 )
 # Review-bot output (gsa_claude "OpenCode Code Review" notes) pasted into a prompt by the user.
 PASTED_REVIEW = re.compile(r"\[(WARNING|CRITICAL|SUGGESTION)\]\s*⚠|OpenCode Code Review")
-# "instead of" is a correction in a short steer, but routine in a long design brief.
-INSTEAD_OF = re.compile(r"\binstead of\b", re.I)
+# "instead of" is a correction when it addresses the agent ("can you use X instead of Y");
+# in a design steer ("make the ticks grey instead of …") it is routine.
+INSTEAD_OF = re.compile(r"\byou\b.*\binstead of\b", re.I)
 # Machine-generated user turns (compaction resumes, tangent briefs, steers).
 SYNTHETIC = re.compile(
     r"^(Compaction has just completed|<file name=|Read /tmp/|Read ~/|Read the attached|"
