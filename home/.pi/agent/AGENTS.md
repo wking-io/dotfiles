@@ -17,6 +17,14 @@ The user reviews for these; meet them on the first pass:
 - **Styling**: Kumo classes and Kumo typography (`bg-kumo-*`, `text-kumo-*`,
   the Kumo type scale), with inline styles and one-off fonts only where no
   token exists.
+- **Kumo props**: when work touches a Kumo component, even in a mechanical
+  sweep, route content and look through its props (`icon`, `variant`,
+  `size`) and drop className size and colour overrides. A Button restyled
+  into a card or disclosure becomes the Kumo component built for it (Card,
+  Radio or Checkbox card, Collapsible); split that into a follow-up when
+  large.
+- **Local first**: code stays at its call site until a second caller needs
+  it; `common/blocks` is for shared code.
 - **Animation**: CSS first (transitions, `@starting-style`,
   `transition-behavior: allow-discrete`, `motion-reduce:`). Reach for a JS
   animation library only for what CSS cannot express, and say why.
