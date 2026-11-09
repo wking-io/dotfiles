@@ -79,6 +79,12 @@ When unsure if the user wants it, ask once in your reply instead of spawning.
 
    To pin the same model as the parent, add `--model "$PI_PROVIDER/$PI_MODEL"`.
 
+   Always pass the task as `@file` plus a short message, never inline as
+   `pi "<long prompt>"`. SentinelOne treats each argument to `node` as a
+   cwd-relative script path; when cwd + `/` + one argument reaches 1024 bytes
+   (PATH_MAX), it SIGKILLs the process at exec (exit 137, nothing on stderr, no
+   session file). In a typical repo that is an argument of about 990 bytes.
+
 4. **Verify it started.** Wait a few seconds, then capture the new pane
    (`.block_ids[0]` from the JSON output) and confirm pi is running, not showing
    an error:
