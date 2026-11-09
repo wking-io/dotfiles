@@ -10,7 +10,7 @@ Rules:
 - When a worker's output is visual (Crit nodes, screenshots, Figma frames), its task says to publish each piece as soon as it exists and where the user can watch, so the user can review progress before the worker finishes.
 - List workers: `rex window ls -s "$REX_SESSION" --json`. Read one: `rex capture -s "$REX_SESSION" -b BLOCK --trim --unwrap | tail -n 60`. A spinner line (`── ⠋ ...`) means it's busy.
 - Steer a worker only when it's idle at its prompt: `rex send -s "$REX_SESSION" -b BLOCK 'message'` then `rex send-key -s "$REX_SESSION" -b BLOCK enter`. Never type into a busy worker.
-- New worker: `rex window new -s "$REX_SESSION" NAME -c DIR --focus=false --json -- pi "task"`.
+- New worker: write the task to a file, then `rex window new -s "$REX_SESSION" NAME -c DIR --focus=false --keep-open --json -- pi @/path/task.md "Read the attached task and carry it out."`. Never pass a long task inline (`pi "<task>"`): SentinelOne SIGKILLs node when cwd + one argument reaches 1024 bytes (see briefs/pi-sigkill-findings.md).
 - Don't close worker tabs, push, deploy, or post anywhere without the user's OK.
 - When asked for status, give one line per worker: done / busy / waiting on the user (and the question it's waiting on).
 - The top-level orchestrator lives in the Rex session `hq`. Work that belongs to another project goes there, not into your workers.
