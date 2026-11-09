@@ -15,7 +15,8 @@
 #   stratus-prod --url [DIR]      print https://localhost:<port> for a worktree
 #   stratus-prod --config-path [DIR]  print the Vite config it would use (relative to src/apps/dash)
 #
-# Memory: each server grows to 7-16 GB. So servers start only on request (the
+# Memory: dev servers run Vite unbundled (see vite_config_for), which stayed at
+# about 4 GB in testing; Stratus's bundled dev mode grew to 20-44 GB. Servers still start only on request (the
 # pi extension no longer auto-starts them), at most STRATUS_PROD_MAX dev servers run at
 # once (default 3, counting servers started by hand too), and starting one past
 # the cap first stops an idle one. A server is idle when no browser is
@@ -31,8 +32,9 @@
 # the proxy logs only where each cookie came from). --auth-report summarizes them.
 # Servers report a normal Chrome User-Agent even to headless agent browsers, so
 # one agent cannot log everyone out (see vite_config_for).
-# STRATUS_PROD_LEAN=1 serves without dev source maps. Opt-in only: it saved
-# 20% in a headless test but not in real use (memwatch, 2026-11-03).
+# STRATUS_PROD_BUNDLED=1 keeps Stratus's bundled dev mode (experimental.bundledDev)
+# for debugging bundling itself; prefer --static for chunk-ordering bugs.
+# STRATUS_PROD_LEAN=1 (bundled mode only) serves without dev source maps.
 # Static mode (--static) runs `vite build` in the foreground, then serves the
 # output with `vite preview` on the same port, with the same production proxy,
 # cookie sync, Access token and Chrome User-Agent as dev mode (see
@@ -272,9 +274,15 @@ make_room() {
 #     session from your Chrome profile. A headless agent browser arriving first
 #     made one server send that session as HeadlessChrome, which logged out every
 #     server and dash.cloudflare.com itself (2026-11-04).
-#   - With STRATUS_PROD_LEAN=1, serves without dev source maps. Opt-in only: a
-#     headless test saved 20%, but in real use (memwatch 2026-11-03) lean servers
-#     still reached 8-29 GB, because memory grows with the pages visited.
+#   - Turns off Stratus's bundled dev mode (experimental.bundledDev) unless
+#     STRATUS_PROD_BUNDLED=1. In bundled mode Rolldown's dev engine keeps 0.5-5 GB
+#     of native memory (mimalloc, shown by vmmap as "IOAccelerator") for each
+#     route first opened, and never frees it, not even after a full GC. An
+#     11-page crawl reached 29-36 GB bundled and stayed flat at 4.1 GB unbundled
+#     (2026-11-05; rolldown 1.2.14, issues rolldown#10984 and #11189). See
+#     ~/.pi/agent/rex-orchestration/briefs/vite-native-memory-findings.md.
+#   - With STRATUS_PROD_LEAN=1 (bundled mode only), serves without dev source
+#     maps, which halved bundled growth in that crawl.
 # TypeScript for the `matchChromeUserAgent` plugin both wrapper configs use.
 user_agent_plugin_source() {
   local chrome_major user_agent=""
@@ -308,12 +316,13 @@ PLUGIN
 }
 
 vite_config_for() {
-  local dir="$1" wrapper_dir lean_plugin=""
+  local dir="$1" wrapper_dir lean_plugin="" bundled_dev=false
   wrapper_dir="$dir/src/apps/dash/.vite-cache/stratus-prod"
   mkdir -p "$wrapper_dir"
   if [ "${STRATUS_PROD_LEAN:-0}" = 1 ]; then
     lean_plugin="{ name: 'stratus-prod-no-dev-sourcemap', outputOptions: options => ({ ...options, sourcemap: false }) },"
   fi
+  if [ "${STRATUS_PROD_BUNDLED:-0}" = 1 ]; then bundled_dev=true; fi
   cat >"$wrapper_dir/vite.local.mts" <<WRAPPER
 // Written by ~/.local/bin/stratus-prod; see vite_config_for there for why.
 import { defineConfig, mergeConfig } from 'vite';
@@ -323,9 +332,11 @@ $(user_agent_plugin_source)
 
 export default defineConfig(async env => {
   const base = typeof devConfig === 'function' ? await devConfig(env) : devConfig;
-  return mergeConfig(base, {
+  const merged = mergeConfig(base, {
     plugins: [matchChromeUserAgent, ${lean_plugin}]
   });
+  merged.experimental = { ...merged.experimental, bundledDev: ${bundled_dev} };
+  return merged;
 });
 WRAPPER
   rm -f "$wrapper_dir/vite.lean.mts"
@@ -499,7 +510,7 @@ ensure_room() {
       echo "stratus-prod: $MAX_STATIC static servers already running and none is idle:" >&2
       hint="raise STRATUS_PROD_MAX_STATIC"
     else
-      echo "stratus-prod: $MAX_SERVERS dev servers already running and none is idle (dev servers use 7-16 GB each):" >&2
+      echo "stratus-prod: $MAX_SERVERS dev servers already running and none is idle (dev servers use about 4 GB each, 20+ GB with STRATUS_PROD_BUNDLED=1):" >&2
       hint="use \`stratus-prod --static\` for screenshots, which has its own cap"
     fi
     print_status >&2
