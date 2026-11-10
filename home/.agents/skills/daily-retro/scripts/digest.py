@@ -39,6 +39,7 @@ CORRECTION = re.compile(
     r"we (don't|do not) use|still (see|seeing) no|am i crazy|what is that tab doing|"
     r"can (we|they|you) (not |just )|(doesn't|does not) feel like|not human readable|should just be using|should be using|"
     r"(isn\'t|is not|wasn\'t) (a good|the right|right|correct|what i)|should(n\'t| not) \w+ until|"
+    r"(is|are) (still )?broken|(doesn't|does not|don't|isn't|is not|aren't|not) (change|work|show|load)(s|ing)?\b|please ignore|^undo\b|"
     r"how sure are you|do you have proof|did you (actually|find a real)|is it working)\b",
     re.I,
 )
@@ -125,7 +126,7 @@ def main() -> None:
         s = {
             "file": f, "cwd": head.get("cwd", "?"), "name": None, "prompts": [], "errors": [],
             "tools": collections.Counter(), "skills": collections.Counter(), "compactions": 0,
-            "first": None, "last": None, "blocked": [], "slow": [],
+            "first": None, "last": None, "blocked": [], "slow": [], "race_reads": 0,
         }
         calls = {}
         for e in ents:
@@ -156,10 +157,11 @@ def main() -> None:
             if role == "user":
                 s["prompts"].append((t, text_of(m.get("content")).strip()))
             elif role == "assistant":
+                batch = {c.get("name") for c in m.get("content", []) if c.get("type") == "toolCall"}
                 for c in m.get("content", []):
                     if c.get("type") != "toolCall":
                         continue
-                    calls[c["id"]] = c
+                    calls[c["id"]] = dict(c, batch=batch)
                     s["tools"][c["name"]] += 1
                     a = c.get("arguments", {})
                     p = a.get("path", "") if c["name"] == "read" else ""
@@ -174,6 +176,9 @@ def main() -> None:
                     s["blocked"].append(out[:200].replace("\n", " "))
                 if m.get("isError"):
                     s["errors"].append((m.get("toolName"), arg, out[:300].replace("\n", " ")))
+                    # read of a file that a bash call in the same parallel batch was still writing
+                    if m.get("toolName") == "read" and "ENOENT" in out and "bash" in c.get("batch", ()):
+                        s["race_reads"] += 1
         for _, p in s["prompts"]:
             for sk in re.findall(r"/skill:([a-z0-9-]+)", p):
                 s["skills"][sk] += 1
@@ -195,6 +200,7 @@ def main() -> None:
         "tool_calls": sum(tools.values()), "tool_errors": len(errs),
         "error_rate": round(len(errs) / max(1, sum(tools.values())), 4),
         "blocked": sum(len(s["blocked"]) for s in sessions),
+        "read_enoent_same_batch": sum(s["race_reads"] for s in sessions),
         "compactions": sum(s["compactions"] for s in sessions),
         "skills_loaded": dict(skills),
     }
