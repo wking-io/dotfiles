@@ -23,6 +23,10 @@ The user reviews for these; meet them on the first pass:
   into a card or disclosure becomes the Kumo component built for it (Card,
   Radio or Checkbox card, Collapsible); split that into a follow-up when
   large.
+- **Async-gated actions**: an action gated on an async check (name
+  availability, validation) stays disabled until the check confirms success
+  for the current input. Pending, debouncing, failed, and stale results never
+  enable it; a failed check says why and how to retry (!48180).
 - **Local first**: code stays at its call site until a second caller needs
   it; `common/blocks` is for shared code.
 - **Animation**: CSS first (transitions, `@starting-style`,
