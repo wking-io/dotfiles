@@ -7,9 +7,10 @@ argument-hint: "[extra context, e.g. Sentry issue or chat thread]"
 # DESENG ship: fix → ticket → MR
 
 Start from a fix in the current Stratus worktree. Stratus repo skills own the
-generic mechanics: load `jira`, `branch`, `commit`, `pr`, and `repo-validation`
-from `.opencode/skills/` when their phase starts, and follow them unless this
-file overrides them.
+generic mechanics: load `commit`, `pr`, and `repo-validation` from
+`.agents/skills/` when their phase starts, and follow them unless this file
+overrides them. Stratus has no ticket or branch skill since !47986; phases 2
+and 3 below are the whole procedure for those.
 
 **Inside an Eir run** (a run ID under `.eir/runs/`), Eir's Stratus profile
 points here as its playbook. Follow Eir's `references/ship.md`: this skill
@@ -33,7 +34,7 @@ Done when the checks are clean and the proof mode is chosen.
 
 ## 2. Ticket
 
-Follow the `jira` skill with these DESENG defaults, which match recent team tickets:
+Create the ticket through cf-portal (load `cf-portal` first): `jira_mcp_server_create_jira_ticket` (look up the Task `issueTypeId` with `jira_mcp_server_get_jira_project_issue_types`), then `jira_mcp_server_assign_jira_ticket` to the user from `jira_mcp_server_get_jira_current_user`. Use these DESENG defaults, which match recent team tickets:
 
 - Project `DESENG`, type `Task`, priority `P4 Normal`, assignee = current user, no epic, no sprint.
 - Summary: imperative and user-visible ("Remove gray background from Worker variable names").
@@ -62,7 +63,7 @@ Use **static mode** (`stratus-prod --static`) for before/after captures: it buil
    - A worktree runs one server at a time. If a dev server already runs for it, `--static` refuses: stop your own with `stratus-prod --stop <worktree>` first.
    - A failed build prints the end of its log and the log path. Fix the build; there is no stale module graph to restart in static mode.
    - If `stratus-prod` refuses (no `node_modules`, port taken, server cap), stop and ask the user. Do not start a server another way, and do not borrow another worktree's port: that agent's branch is what it serves.
-2. **Attach the browser.** Use the repo's `dash-browser-verify` skill with `SEED_ORIGIN=https://dash.cloudflare.com` and `DASH_BASE=$DASH_BASE`. It needs the debug Chrome on port 9222 (`.opencode/skills/dash-browser-verify/scripts/launch-chrome.sh https://dash.cloudflare.com`). The user logs in by SSO once in that window. Ask them to, then confirm with `curl -s http://127.0.0.1:9222/json/version`.
+2. **Attach the browser.** Use the repo's `dash-browser-verify` skill with `SEED_ORIGIN=https://dash.cloudflare.com` and `DASH_BASE=$DASH_BASE`. It needs the debug Chrome on port 9222 (`.agents/skills/dash-browser-verify/scripts/launch-chrome.sh https://dash.cloudflare.com`). The user logs in by SSO once in that window. Ask them to, then confirm with `curl -s http://127.0.0.1:9222/json/version`.
 3. **Pick test data in Burrito Bot.** Do all testing in the **Burrito Bot** account. The login is `Administrator Read Only` there, so creating resources fails with `403`: choose an existing resource whose visible values are clearly test data (for example, Worker `test-metrics-export-140826-worker-a` with `E2E_VERSION = v1`). Inspect values through the API before choosing, and crop to the changed region so unrelated names stay out of frame. Never capture account IDs, customer data, or real emails. If no suitable resource exists, add in-app MSW handlers (dash-browser-verify Tier 2) and keep them out of the commit.
    - States Burrito Bot can't reach (error branches, missing permissions, empty or feature-off pages) get MSW handlers by default: mock the API response that produces the state and capture it without asking. A hard-to-reach state is a reason to mock, never a reason to drop screenshots or fall back to test-only proof for a UI change.
 4. **Capture after, then before** with [`scripts/capture-local.cjs`](scripts/capture-local.cjs) (usage is in its header comment). It seeds the session onto localhost, resolves Burrito Bot by name, crops to the target region, and toggles dark mode client-side so the user's saved Appearance preference never changes. It prints the target's `class` for each capture: check it to confirm which code rendered.
@@ -98,7 +99,7 @@ Follow the `pr` skill's template, with these DESENG conventions from recent merg
 - **Screenshots & Videos**: for UI proof, state that the screenshots come from a local build of this branch proxied to production (`localhost:<port>`) (before = `staging` code, after = this branch), using synthetic data.
 - Reviewers: suggest `mrothenberg` (reviewer on most DESENG MRs) and ask before adding. To ask code-owner teams for review, use `mr-review-rooms`.
 
-Then add the MR URL as a comment on the Jira ticket.
+Then add the MR URL as a comment on the Jira ticket (`jira_mcp_server_update_jira_ticket` with `comment`).
 
 Done when the MR URL is returned, its title, labels, and squash settings are verified with `glab api projects/5762/merge_requests/<iid>`, and the Jira comment exists.
 

@@ -7,7 +7,7 @@ disable-model-invocation: true
 
 # DESENG report → MR
 
-Run in the Stratus repo. Each phase ends on a checkable criterion; finish it before starting the next. This skill covers reading and diagnosing the report; `deseng-ship` owns the ticket, branch, screenshots, and MR. Load `repo-validation` from `.opencode/skills/` for phase 3.
+Run in the Stratus repo. Each phase ends on a checkable criterion; finish it before starting the next. This skill covers reading and diagnosing the report; `deseng-ship` owns the ticket, branch, screenshots, and MR. Load `repo-validation` from `.agents/skills/` for phase 3.
 
 Use **synthetic data** in all artifacts (ticket, commit, screenshots, MR). External reports often show real emails, account names, and hostnames: describe them, never attach them.
 
