@@ -33,9 +33,9 @@ RETRO_HOME = os.environ.get("RETRO_HOME", os.path.join(HOME, ".pi/agent/retro"))
 # each hit in context and discards false positives.
 CORRECTION = re.compile(
     # Bare "stop …" is usually an order ("stop the dev servers"), so it needs a comma or "it".
-    r"^(no([,.!]|\s+(that|this|it|not|don\'t|you|we|i)\b)|nope|wait([,.!?]| no| what)|actually\b|stop([,.!]| it\b)|hmm+|that('s| is) (wrong|not)|this (should|is wrong)|"
+    r"^(no([,.!]|\s+(no|that|this|it|not|don\'t|you|we|i)\b)|nope|wait([,.!?]| no| what)|actually\b|stop([,.!]| it\b)|hmm+|that('s| is) (wrong|not)|this (should|is wrong)|"
     r"try again|still (broken|failing|not)|why (did|are|is) you|why new\b)|"
-    r"\b(doesn't exist|didn't work|not what i|i said|you missed|you forgot|you should(n't| not)? have|"
+    r"\b(doesn't exist|didn't work|not what i|i said|i meant|you missed|you forgot|you should(n't| not)? have|"
     r"we (don't|do not) use|still (see|seeing) no|am i crazy|what is that tab doing|"
     r"can (we|they|you) (not |just )|(doesn't|does not) feel like|not human readable|should just be using|should be using|"
     r"(isn\'t|is not|wasn\'t) (a good|the right|right|correct|what i)|should(n\'t| not) \w+ until|"
@@ -126,7 +126,7 @@ def main() -> None:
         s = {
             "file": f, "cwd": head.get("cwd", "?"), "name": None, "prompts": [], "errors": [],
             "tools": collections.Counter(), "skills": collections.Counter(), "compactions": 0,
-            "first": None, "last": None, "blocked": [], "slow": [], "race_reads": 0,
+            "first": None, "last": None, "blocked": [], "slow": [], "race_reads": 0, "model_errors": [],
         }
         calls = {}
         for e in ents:
@@ -157,6 +157,8 @@ def main() -> None:
             if role == "user":
                 s["prompts"].append((t, text_of(m.get("content")).strip()))
             elif role == "assistant":
+                if m.get("stopReason") == "error":  # provider error (401, connection): the turn ended with no output
+                    s["model_errors"].append((t, str(m.get("errorMessage") or "?")[:120]))
                 batch = {c.get("name") for c in m.get("content", []) if c.get("type") == "toolCall"}
                 for c in m.get("content", []):
                     if c.get("type") != "toolCall":
@@ -201,6 +203,7 @@ def main() -> None:
         "error_rate": round(len(errs) / max(1, sum(tools.values())), 4),
         "blocked": sum(len(s["blocked"]) for s in sessions),
         "read_enoent_same_batch": sum(s["race_reads"] for s in sessions),
+        "model_errors": sum(len(s["model_errors"]) for s in sessions),
         "compactions": sum(s["compactions"] for s in sessions),
         "skills_loaded": dict(skills),
     }
@@ -212,6 +215,10 @@ def main() -> None:
     w("### Correction-like prompts (verify each; heuristic)\n")
     for s, t, p in corrections:
         w(f"- [{t:%H:%M}] ({s['name'] or os.path.basename(s['cwd'])}) {p[:300]!r}")
+    w("\n### Model errors (turn ended by a provider error; the user had to nudge)\n")
+    for s in sessions:
+        for t, msg in s["model_errors"]:
+            w(f"- [{t:%H:%M}] ({s['name'] or os.path.basename(s['cwd'])}) {msg}")
     w("\n### Tool error clusters\n")
     clusters = collections.defaultdict(list)
     for s, tool, arg, msg in errs:
