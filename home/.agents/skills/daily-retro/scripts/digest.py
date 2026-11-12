@@ -40,6 +40,7 @@ CORRECTION = re.compile(
     r"can (we|they|you) (not |just )|(doesn't|does not) feel like|not human readable|should just be using|should be using|"
     r"(isn\'t|is not|wasn\'t) (a good|the right|right|correct|what i)|should(n\'t| not) \w+ until|"
     r"(is|are) (still )?broken|(doesn't|does not|don't|isn't|is not|aren't|not) (change|work|show|load)(s|ing)?\b|please ignore|^undo\b|"
+    r"(can|could) (we|you) stop (putting|doing|making|adding|writing)|"
     r"how sure are you|do you have proof|did you (actually|find a real)|is it working)\b",
     re.I,
 )
@@ -53,7 +54,9 @@ SYNTHETIC = re.compile(
     r"^(Compaction has just completed|<file name=|Read /tmp/|Read ~/|Read the attached|"
     r"New task from the user:|Context from the parent session|"  # parent-agent steers sent via rex
     r"New change from the user|User decision:|Unblock notes from the parent|"  # orchestrator steers
-    r"From the user[ ,:(]|Correction from the user:|Parent check-in on|Parent orchestrator:|From hq:)",  # relays
+    r"From the user[ ,:(]|Correction from the user:|Parent check-in on|Parent orchestrator:|From hq:|"  # relays
+    r"(Update|Heads-up|FYI|Decision|Additional requirements) from |New task: read /|Wait for my next message|"  # parent-tab steers
+    r"Task \(|[^\n]{0,80}\bRead /tmp/\S+ and (do|follow))",
     re.I,
 )
 STOP = set("a an the to and or of for in on it is this that be we can you i me my our with as at do make "
