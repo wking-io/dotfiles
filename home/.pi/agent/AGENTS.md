@@ -37,8 +37,9 @@ The user reviews for these; meet them on the first pass:
 - **Libraries trust callers**: shared components skip guards against caller
   mistakes (duplicate warnings, defensive `console.warn`).
 - **Coupling**: frontend code relies on documented API shapes only.
-- **MR text**: when scope changes, rewrite the description for the final
-  scope.
+- **MR text**: write it plainly on the first pass, as `/bro` would: short
+  sentences, everyday words, what changed and why, no internal jargon. When
+  scope changes, rewrite the description for the final scope.
 
 ## Migrations (Kumo package migrations and similar sweeps)
 
