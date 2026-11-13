@@ -32,8 +32,11 @@ blocks). Schema: `src/types.ts` in that repo. Read it before writing a report.
 2. **Open it**: `~/Developer/personal/decision-page/bin/decision-page.mjs open <report.json>`.
    It starts a background server, opens the browser, and prints the URL and
    the answers path (`<report>-answers.json`). Give the user the URL in one
-   line and end your turn.
-3. **Read the answers** when the user says they submitted: read the answers
+   line and end your turn. Run `open` from your own bash tool (it reads
+   `$PI_SESSION_ID`): the `decision-page-inbox` extension then sends you a
+   message when the user submits, so they don't have to come back and say so.
+3. **Read the answers** when that message arrives (or the user says they
+   submitted): read the answers
    JSON (`choices[id].value`/`.note`, `checks`, `notes`). Notes can change
    an answer, so read them all. Confirm anything destructive (deleting,
    closing, force-pushing) in the reply before you act, then do it.
