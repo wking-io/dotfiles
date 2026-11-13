@@ -501,8 +501,31 @@ function withoutQuotedLiterals(text: string): string {
 		);
 }
 
+/**
+ * Commands that only read files and print text, so their arguments (`ls deploy versions`,
+ * `rg 'wrangler deploy'`) are never a deploy. isReadOnlyInvocation excludes the flags that let some
+ * of them run other programs.
+ */
+const READ_ONLY_COMMANDS = new Set(["ls", "grep", "rg", "head", "tail", "wc", "cat", "sed", "find"]);
+
+/** Line-range prints such as `436,458p` or `5p`; other sed scripts can write files or, in GNU sed, run commands (`e`). */
+const SED_PRINT_RANGE_SCRIPT = /^['"]?\d+(?:,(?:\d+|\$))?p['"]?$/;
+
+function isReadOnlyInvocation(part: string, words: readonly string[]): boolean {
+	const name = executableName(words[0] ?? "");
+	// An env prefix can change behaviour (`RIPGREP_CONFIG_PATH` can add `--pre`), so it keeps the arguments.
+	if (!READ_ONLY_COMMANDS.has(name) || /\$\(|`|[<>]\(/.test(part) || part.trim().split(/\s+/)[0] !== words[0])
+		return false;
+	const args = words.slice(1);
+	if (name === "rg") return !args.some((word) => /^--pre(?:=|$)/.test(word));
+	if (name === "find") return !args.some((word) => /^-(?:exec|execdir|ok|okdir|delete)$/.test(word));
+	if (name === "sed") return args[0] === "-n" && SED_PRINT_RANGE_SCRIPT.test(args[1] ?? "");
+	return true;
+}
+
 function withoutTextArgumentsInSegment(part: string): string {
 	const words = part.trim().split(/\s+/).filter((word) => !/^[A-Za-z_]\w*=/.test(word));
+	if (isReadOnlyInvocation(part, words)) return ` ${executableName(words[0] ?? "")} `;
 	// Rex titles and options before `--` are text; the launched command is judged on its own.
 	if (rexLauncherSeparatorIndex(words) !== undefined) {
 		const separator = part.search(/\s--(?=\s|$)/);
@@ -2003,7 +2026,7 @@ function evaluateCloudflareDeploymentCommandWithCache(
 		shellSegments.some(
 			(segment) => segment.precedingSeparator === "|" || segment.precedingSeparator === "||",
 		) &&
-		mentionsCloudflareDeployment(withoutHelpInvocations(withoutTextHeredocBodies(command)))
+		mentionsCloudflareDeployment(withoutTextArguments(withoutHelpInvocations(withoutTextHeredocBodies(command))))
 	)
 		return {
 			_tag: "block",

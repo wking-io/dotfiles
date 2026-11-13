@@ -205,6 +205,29 @@ test("judges the command a rex pane launches, and treats pi prompts as text", ()
 		assert.equal(decide(command, cwd, policy)._tag, "unrelated", command);
 });
 
+test("ignores the arguments of read-only search commands, even in pipelines", () => {
+	const cwd = makeJsonWorkerProject();
+	const policy = makePolicy({ "example-api-staging-target": ["staging"] });
+	for (const command of [
+		"cd src/workers-sdk && git log -1 --format='%H %cd'; cd packages/wrangler/src && ls deploy versions; grep -rn \"/workers/scripts\" deploy versions --include=*.ts | grep -v test | head -40",
+		"cd packages && rg -n --glob '!**/__tests__/**' 'workers/scripts' . | head -60; cat wrangler/src/deploy/index.ts | head -80",
+		"cd packages && sed -n 436,458p deploy-helpers/src/deploy/deploy.ts; rg -n -i 'versions.*deployments api|/versions.*deploy' wrangler/CHANGELOG.md | head -20",
+		"rg -n \"'npx wrangler (deploy|versions upload)'\" . | head",
+		"git clone -q --depth 1 --sparse https://github.com/cloudflare/cloudflare-docs && cd cloudflare-docs && git log -1 --format='%H' && rg -n 'wrangler deploy|versions upload' src/configuration.mdx | head -5",
+		"cd /tmp && rg -n 'cloudflare_workers_script' iac.mdx | head -30; rg -n -i 'npx wrangler|deploy command' builds-config.mdx",
+	])
+		assert.equal(decide(command, cwd, policy)._tag, "unrelated", command);
+	for (const command of [
+		"ls | xargs wrangler deploy",
+		"rg --pre wrangler deploy . | head",
+		"find . -exec wrangler deploy \\; | head",
+		"sed -n '1e wrangler deploy' x | head",
+		"cat x | wrangler deploy",
+		"wrangler deploy",
+	])
+		assert.equal(decide(command, cwd, policy)._tag, "block", command);
+});
+
 test("intercepts Vite+, pnpx, and package-manager wrappers", () => {
 	const cwd = makeJsonWorkerProject();
 	const policy = makePolicy({ "example-api-staging-target": ["staging"] });
