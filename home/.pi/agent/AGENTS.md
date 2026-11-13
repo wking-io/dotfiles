@@ -14,6 +14,9 @@
 
 - Give results in the reply, in a line or two each. Md files are working
   notes for agents; link one only as a source, never as the answer.
+- When a reply reports work the user can look at (a local Dash page, a demo
+  page, a Crit canvas), end it with the URL. For Dash, give a `?to=` deep
+  link to the changed page on the `stratus-prod --review` server.
 - One or two decisions: ask in the reply, each with a recommended default.
   A report or plan that ends in three or more decisions: publish it as a
   decision page (`decision-page` skill), a local Kumo form whose answers you
