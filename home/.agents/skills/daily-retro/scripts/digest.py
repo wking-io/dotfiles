@@ -41,6 +41,7 @@ CORRECTION = re.compile(
     r"(isn\'t|is not|wasn\'t) (a good|the right|right|correct|what i)|should(n\'t| not) \w+ until|"
     r"(is|are) (still )?broken|(doesn't|does not|don't|isn't|is not|aren't|not) (change|work|show|load)(s|ing)?\b|please ignore|^undo\b|"
     r"(can|could) (we|you) stop (putting|doing|making|adding|writing)|"
+    r"not (to|on|into|against|off|from) (master|main|staging)|(split|put|change|move|turn|switch) (them|it|this|that|these) back|if i ask (for|you)|"
     r"how sure are you|do you have proof|did you (actually|find a real)|is it working)\b",
     re.I,
 )
@@ -56,7 +57,7 @@ SYNTHETIC = re.compile(
     r"New change from the user|User decision:|Unblock notes from the parent|"  # orchestrator steers
     r"From the user[ ,:(]|Correction from the user:|Parent check-in on|Parent orchestrator:|From hq:|"  # relays
     r"(Update|Heads-up|FYI|Decision|Additional requirements) from |New task: read /|Wait for my next message|"  # parent-tab steers
-    r"Task \(|[^\n]{0,80}\bRead /tmp/\S+ and (do|follow))",
+    r"Parent( update| follow-up)?:|New task from the parent|Queued for after|Task \(|[^\n]{0,80}\bRead /tmp/\S+ and (do|follow))",
     re.I,
 )
 STOP = set("a an the to and or of for in on it is this that be we can you i me my our with as at do make "
