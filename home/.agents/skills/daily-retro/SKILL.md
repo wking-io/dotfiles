@@ -100,11 +100,13 @@ before editing a skill or AGENTS.md.
 6. **Report.** Write `reports/YYYY-MM-DD.md`: metrics vs the 7-day trend,
    verification results, ranked proposals, design blog candidates (lens 8),
    and a short "what went well" (patterns worth keeping). Append new blog
-   candidates to `blog-candidates.md` as `proposed`. Then show the user the
-   proposals as a numbered list with one line each, and the blog candidates
-   as a second list lettered A, B, C, and ask which to apply and which to
-   draft. Done when the user has answered both (`all`, numbers or letters,
-   or `none`).
+   candidates to `blog-candidates.md` as `proposed`. Then publish the report
+   as a decision page (`decision-page` skill) at
+   `reports/YYYY-MM-DD.json`: metrics as `stats`, one `choice` row per
+   proposal (Apply / Reject / Later, id = backlog id) and per blog candidate
+   (Draft / Decline / Later), the kept worktrees that look abandoned as a
+   `checks` row, and the rest as context rows. Give the user the URL in one
+   line. Done when the answers JSON exists.
 
 7. **Apply.** For each approved item, make the change at its target path,
    test what is testable (run the script, `/reload`-able syntax, extension
