@@ -16,7 +16,8 @@
     "test:worker-configuration-guard": "node --import tsx --test agent/extensions/tests/worker-configuration-guard.test.ts",
     "test:stratus-prod": "node --import tsx --test agent/extensions/tests/stratus-prod.test.ts",
     "test:orchestrator-short-commands": "node --import tsx --test agent/extensions/tests/orchestrator-short-commands.test.ts",
-    "test:read-waits-for-bash": "node --import tsx --test agent/extensions/tests/read-waits-for-bash.test.ts"
+    "test:read-waits-for-bash": "node --import tsx --test agent/extensions/tests/read-waits-for-bash.test.ts",
+    "test:decision-page-inbox": "node --import tsx --test agent/extensions/tests/decision-page-inbox.test.ts"
   },
   "dependencies": {
     "@earendil-works/pi-ai": "^1.4.0",
