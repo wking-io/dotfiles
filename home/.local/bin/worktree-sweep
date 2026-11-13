@@ -8,17 +8,23 @@ hand. Repos swept: the Stratus main checkout ($STRATUS_MAIN, default
 
 A worktree is removed only when every check passes; anything uncertain is kept
 and listed with the reason:
-  1. It is a linked worktree on a named branch: not the main checkout, not the
-     repo's default branch, not detached HEAD, and holds no `.eir` run state.
+  1. It is a linked worktree: not the main checkout, not the repo's default
+     branch, and holds no `.eir` run state.
   2. `git status --porcelain` is empty (no changes, no untracked files).
-  3. Its work has landed: a merged GitLab MR / GitHub PR whose head commit is
-     the local HEAD, or HEAD is already in origin/<default branch>. An open MR
-     for the branch keeps it.
+  3. Its work has landed. On a branch: a merged GitLab MR / GitHub PR whose
+     head commit is the local HEAD, or HEAD is already in origin/<default
+     branch>, or every commit is already in another branch by patch-id
+     (`git cherry`), or merging it into that branch changes nothing
+     (`git merge-tree`), and that branch has an open or merged MR (or is
+     origin/staging / the default branch). The last covers migration area
+     branches, which an integration branch cherry-picks and which never get
+     an MR of their own. An open MR for the branch itself keeps it.
+     Detached: HEAD is on some remote branch (`git branch -r --contains`).
   4. Nothing is using it: no process has its cwd inside, no pi session written
      in the last IDLE_HOURS mentions its path, and git has not touched it
      (index, HEAD) in IDLE_HOURS.
-Removal is `git worktree remove` (never --force), then the local branch is
-deleted, then the worktree's stratus-prod port and marker are dropped.
+Removal is `git worktree remove` (never --force), then the local branch (if
+any) is deleted, then the worktree's stratus-prod port and marker are dropped.
 
 It also fast-forwards the Stratus main checkout to origin/staging when that
 checkout is clean and on staging. Pi sessions started there load Stratus's
@@ -236,17 +242,91 @@ def last_git_activity(worktree: Path) -> float:
     return max(stamps, default=0.0)
 
 
-def landed_reason(repo: Path, wt: Worktree, base: str) -> tuple[bool, str]:
+def review_state(repo: Path, branch: str, cache: dict[str, ReviewState]) -> ReviewState:
+    if branch not in cache:
+        url = origin_url(repo)
+        project, gh_repo = gitlab_project(url), github_repo(url)
+        cache[branch] = (
+            gitlab_review_state(project, branch)
+            if project
+            else github_review_state(gh_repo, branch)
+            if gh_repo
+            else ReviewState(known=False)
+        )
+    return cache[branch]
+
+
+def ref_exists(repo: Path, ref: str) -> bool:
+    return git(repo, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}").returncode == 0
+
+
+def all_commits_in(repo: Path, target: str, branch: str) -> bool:
+    """Whether `git cherry` finds every commit of branch in target by patch-id."""
+    cherry = git(repo, "cherry", target, branch, timeout=300)
+    return cherry.returncode == 0 and not any(line.startswith("+") for line in cherry.stdout.splitlines())
+
+
+def merge_adds_nothing(repo: Path, target: str, branch: str) -> bool:
+    """Whether merging branch into target leaves target's tree unchanged.
+
+    Catches integration branches that squashed or combined the area commits,
+    where patch-ids no longer match.
+    """
+    merged = git(repo, "merge-tree", "--write-tree", target, branch, timeout=300)
+    tree = git(repo, "rev-parse", f"{target}^{{tree}}").stdout.strip()
+    return merged.returncode == 0 and merged.stdout.split("\n", 1)[0].strip() == tree
+
+
+def commit_time(repo: Path, ref: str) -> int:
+    return int(git(repo, "log", "-1", "--format=%ct", ref).stdout.strip() or 0)
+
+
+def integrated_reason(repo: Path, wt: Worktree, base: str, cache: dict[str, ReviewState]) -> str | None:
+    """The branch (with an MR) that already holds every commit of wt's branch, if any.
+
+    Squash merges change patch-ids, so this mostly finds integration branches
+    whose MR is still open; that is fine, the area branch goes while they exist.
+    """
+    branch = wt.branch or ""
+    for trunk in dict.fromkeys((f"origin/{base}", "origin/staging")):
+        if ref_exists(repo, trunk) and all_commits_in(repo, trunk, branch):
+            return f"integrated into {trunk}"
+    since = commit_time(repo, branch)
+    locals_ = git(repo, "for-each-ref", "refs/heads", "--format=%(refname:short)").stdout.split()
+    for other in locals_:
+        if other in (branch, base):
+            continue
+        # The pushed copy is what the MR holds; fall back to local when the remote was deleted after merging.
+        target = f"origin/{other}" if ref_exists(repo, f"origin/{other}") else other
+        # A branch that holds this work was committed to after it.
+        if commit_time(repo, target) < since:
+            continue
+        if not (all_commits_in(repo, target, branch) or merge_adds_nothing(repo, target, branch)):
+            continue
+        review = review_state(repo, other, cache)
+        refs = review.open_refs + [ref for ref, _ in review.merged]
+        if refs:
+            return f"integrated into {other} ({', '.join(refs)})"
+    return None
+
+
+def detached_reason(repo: Path, wt: Worktree, base: str) -> tuple[bool, str]:
+    """Whether a detached HEAD is on a remote branch, so removing it loses nothing."""
+    out = git(repo, "branch", "-r", "--format=%(refname:short)", "--contains", wt.head, timeout=300).stdout
+    remotes = [r for r in out.split() if r != "origin" and not r.endswith("/HEAD")]
+    if not remotes:
+        return False, "detached HEAD not on any remote branch"
+    preferred = [r for r in (f"origin/{base}", "origin/staging") if r in remotes]
+    return True, f"detached at {wt.head[:11]}, on {(preferred or remotes)[0]}"
+
+
+def landed_reason(repo: Path, wt: Worktree, base: str, cache: dict[str, ReviewState]) -> tuple[bool, str]:
     """Whether HEAD's work is already merged, and how we know."""
+    if wt.branch is None:
+        return detached_reason(repo, wt, base)
     url = origin_url(repo)
     project, gh_repo = gitlab_project(url), github_repo(url)
-    review = (
-        gitlab_review_state(project, wt.branch or "")
-        if project
-        else github_review_state(gh_repo, wt.branch or "")
-        if gh_repo
-        else ReviewState(known=False)
-    )
+    review = review_state(repo, wt.branch, cache)
     if review.open_refs:
         return False, f"open {', '.join(review.open_refs)}"
     for ref, sha in review.merged:
@@ -254,6 +334,10 @@ def landed_reason(repo: Path, wt: Worktree, base: str) -> tuple[bool, str]:
             return True, f"{ref} merged"
     if git(repo, "merge-base", "--is-ancestor", wt.head, f"origin/{base}").returncode == 0:
         return True, f"in origin/{base}"
+    if review.known or not (project or gh_repo):
+        integrated = integrated_reason(repo, wt, base, cache)
+        if integrated:
+            return True, integrated
     if review.merged:
         return False, f"{', '.join(r for r, _ in review.merged)} merged, but HEAD has commits after it"
     if review.closed_refs:
@@ -292,15 +376,13 @@ def sweep_repo(repo: Path, args: argparse.Namespace, cwds: list[str] | None, ses
     base = default_branch(repo)
     outcomes: list[Outcome] = []
     cutoff = time.time() - args.idle_hours * 3600
+    reviews: dict[str, ReviewState] = {}
 
     for wt in list_worktrees(repo):
         outcome = Outcome(repo, wt)
         outcomes.append(outcome)
         if wt.is_main or wt.path.name == "main" or wt.branch == base:
             outcome.reason = "main checkout"
-            continue
-        if wt.branch is None:
-            outcome.reason = "detached HEAD"
             continue
         if not wt.path.exists():
             outcome.reason = "path missing (git worktree prune will drop it)"
@@ -312,7 +394,7 @@ def sweep_repo(repo: Path, args: argparse.Namespace, cwds: list[str] | None, ses
         if status:
             outcome.reason = f"{len(status.splitlines())} uncommitted or untracked file(s)"
             continue
-        landed, why = landed_reason(repo, wt, base)
+        landed, why = landed_reason(repo, wt, base, reviews)
         if not landed:
             outcome.reason = why
             continue
@@ -342,12 +424,14 @@ def sweep_repo(repo: Path, args: argparse.Namespace, cwds: list[str] | None, ses
             outcome.reason = f"{why}, but git worktree remove failed: {removal.stderr.strip()[:200]}"
             continue
         outcome.removed = True
+        drop_stratus_prod_state(wt.path)
+        if wt.branch is None:
+            continue
         # Squash merges are not ancestors, so -d would refuse; landed_reason proved the work is in.
         deleted = git(repo, "branch", "-D", wt.branch)
         outcome.notes.append(
             f"deleted branch {wt.branch}" if deleted.returncode == 0 else f"kept branch {wt.branch}"
         )
-        drop_stratus_prod_state(wt.path)
     return outcomes
 
 
@@ -428,7 +512,10 @@ def write_report(outcomes: list[Outcome], args: argparse.Namespace, freed_gb: fl
         f"## {verb}",
         "",
     ]
-    lines += [f"- `{o.worktree.path}` ({o.worktree.branch}): {o.reason}; {'; '.join(o.notes)}" for o in removed] or ["- none"]
+    lines += [
+        f"- `{o.worktree.path}` ({o.worktree.branch or 'detached'}): {o.reason}" + "".join(f"; {n}" for n in o.notes)
+        for o in removed
+    ] or ["- none"]
     lines += ["", "## Kept", ""]
     lines += [f"- `{o.worktree.path}` ({o.worktree.branch or 'detached'}): {o.reason}" for o in kept] or ["- none"]
     report.write_text("\n".join(lines) + "\n")
