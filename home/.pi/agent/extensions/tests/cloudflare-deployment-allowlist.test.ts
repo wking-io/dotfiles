@@ -215,6 +215,8 @@ test("ignores the arguments of read-only search commands, even in pipelines", ()
 		"rg -n \"'npx wrangler (deploy|versions upload)'\" . | head",
 		"git clone -q --depth 1 --sparse https://github.com/cloudflare/cloudflare-docs && cd cloudflare-docs && git log -1 --format='%H' && rg -n 'wrangler deploy|versions upload' src/configuration.mdx | head -5",
 		"cd /tmp && rg -n 'cloudflare_workers_script' iac.mdx | head -30; rg -n -i 'npx wrangler|deploy command' builds-config.mdx",
+		"cd src/workers-sdk; rg -n --no-heading 'performApiFetchBase\\(|fetchInternalBase' packages/wrangler/src | head; rg -n 'annotations' packages/deploy-helpers/src packages/wrangler/src/deploy | head -30",
+		"cd src/cloudflare-docs; git ls-tree -r --name-only HEAD src/content/docs/workers | grep -i -E 'version|deploy|tag' | head -20",
 	])
 		assert.equal(decide(command, cwd, policy)._tag, "unrelated", command);
 	for (const command of [
@@ -224,6 +226,9 @@ test("ignores the arguments of read-only search commands, even in pipelines", ()
 		"sed -n '1e wrangler deploy' x | head",
 		"cat x | wrangler deploy",
 		"wrangler deploy",
+		"cd packages; wrangler deploy",
+		"cd packages; bash -c 'wrangler deploy'",
+		"cd packages; rg x . | xargs wrangler deploy",
 	])
 		assert.equal(decide(command, cwd, policy)._tag, "block", command);
 });

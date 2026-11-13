@@ -361,6 +361,12 @@ type ShellSegment = {
 	readonly precedingSeparator: string | undefined;
 };
 
+/** Single-quotes a dequoted token that holds shell syntax; tokens with `$` or backticks stay raw. */
+function requoteShellToken(token: string): string {
+	if (/^[\w@%+=:,./~-]*$/.test(token) || /[$`]/.test(token)) return token;
+	return `'${token.replaceAll("'", "'\\''")}'`;
+}
+
 function splitShellSegmentsWithSeparators(tokens: readonly string[]): readonly ShellSegment[] {
 	const segments: Array<{ tokens: string[]; precedingSeparator: string | undefined }> = [
 		{ tokens: [], precedingSeparator: undefined },
@@ -2063,10 +2069,15 @@ function evaluateCloudflareDeploymentCommandWithCache(
 		if (segment[0] === "cd" && segment.length === 2) {
 			const followingSeparator = shellSegments[index + 1]?.precedingSeparator;
 			if (followingSeparator !== "&&") {
+				// Rebuild the rest with its separators and quotes, so read-only commands keep their
+				// arguments as text (`cd x; rg 'a|deploy' . | head`).
 				const remainingCommand = shellSegments
 					.slice(index + 1)
-					.flatMap((remaining) => remaining.tokens)
-					.join(" ");
+					.map(
+						(remaining, offset) =>
+							`${offset === 0 ? "" : ` ${remaining.precedingSeparator ?? ";"} `}${remaining.tokens.map(requoteShellToken).join(" ")}`,
+					)
+					.join("");
 				if (mentionsPossibleDeployment(remainingCommand)) {
 					return {
 						_tag: "block",
