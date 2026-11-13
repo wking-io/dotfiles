@@ -10,6 +10,15 @@
   repo and Kumo already solve it and name the closest sibling (path or
   component). When nothing matches, say so and why the new pattern is needed.
 
+## Decisions and results
+
+- Give results in the reply, in a line or two each. Md files are working
+  notes for agents; link one only as a source, never as the answer.
+- One or two decisions: ask in the reply, each with a recommended default.
+  A report or plan that ends in three or more decisions: publish it as a
+  decision page (`decision-page` skill), a local Kumo form whose answers you
+  read back, instead of asking the user to read a file.
+
 ## Review taste (UI and frontend work)
 
 The user reviews for these; meet them on the first pass:
