@@ -5,6 +5,7 @@
 # Usage:
 #   stratus-prod [WORKTREE_DIR]   start (or report) the server for a worktree (default: cwd's worktree)
 #   stratus-prod --static [DIR]   build the worktree's Dash once and serve the build (for screenshots)
+#   stratus-prod --review [DIR]   dev server in Stratus's own `pnpm prod` mode (bundled), for a human reviewer
 #   stratus-prod --rebuild [DIR]  rebuild a running static server's files in place (keeps the session)
 #   stratus-prod --stop [DIR]     stop the server for a worktree and close its Rex tab
 #   stratus-prod --status         every running server: port, memory, browsers, pi sessions, age
@@ -40,6 +41,13 @@
 # one agent cannot log everyone out (see vite_config_for).
 # STRATUS_PROD_BUNDLED=1 keeps Stratus's bundled dev mode (experimental.bundledDev)
 # for debugging bundling itself; prefer --static for chunk-ordering bugs.
+# Unbundled mode differs from `pnpm prod`: Vite serves each source file as is,
+# so code that calls require() at runtime throws "require is not defined"
+# (worldGeoJson.ts, createChartLibraryComponent.tsx; 2026-11-13). --review runs
+# the dev server the way `pnpm prod` does (bundled, Stratus's config unchanged,
+# HMR on), for URLs handed to a human. It keeps only the User-Agent and logout
+# guards below, shows MODE review in --status, and counts toward
+# STRATUS_PROD_MAX with the dev servers. Expect 20-44 GB as routes are opened.
 # STRATUS_PROD_LEAN=1 (bundled mode only) serves without dev source maps.
 # Static mode (--static) runs `vite build` in the foreground, then serves the
 # output with `vite preview` on the same port, with the same production proxy,
@@ -244,10 +252,13 @@ stop_one() {
   fi
 }
 
-# dev_servers lines for one mode (dev or static).
+# dev_servers lines for one mode (dev or static). Review servers count as dev.
 servers_in_mode() {
+  local m
   dev_servers | while read -r p q d; do
-    [ "$(server_mode "$q")" = "$1" ] && echo "$p $q $d"
+    m=$(server_mode "$q")
+    [ "$m" = review ] && m=dev
+    [ "$m" = "$1" ] && echo "$p $q $d"
   done
   return 0
 }
@@ -351,15 +362,20 @@ const blockProductionLogout = {
 PLUGIN
 }
 
+# vite_config_for DIR [review]: review writes vite.review.mts, bundled, with no lean plugin.
 vite_config_for() {
-  local dir="$1" wrapper_dir lean_plugin="" bundled_dev=false
+  local dir="$1" mode="${2:-dev}" wrapper_dir lean_plugin="" bundled_dev=false file=vite.local.mts
   wrapper_dir="$dir/src/apps/dash/.vite-cache/stratus-prod"
   mkdir -p "$wrapper_dir"
-  if [ "${STRATUS_PROD_LEAN:-0}" = 1 ]; then
-    lean_plugin="{ name: 'stratus-prod-no-dev-sourcemap', outputOptions: options => ({ ...options, sourcemap: false }) },"
+  if [ "$mode" = review ]; then
+    bundled_dev=true file=vite.review.mts
+  else
+    if [ "${STRATUS_PROD_LEAN:-0}" = 1 ]; then
+      lean_plugin="{ name: 'stratus-prod-no-dev-sourcemap', outputOptions: options => ({ ...options, sourcemap: false }) },"
+    fi
+    if [ "${STRATUS_PROD_BUNDLED:-0}" = 1 ]; then bundled_dev=true; fi
   fi
-  if [ "${STRATUS_PROD_BUNDLED:-0}" = 1 ]; then bundled_dev=true; fi
-  cat >"$wrapper_dir/vite.local.mts" <<WRAPPER
+  cat >"$wrapper_dir/$file" <<WRAPPER
 // Written by ~/.local/bin/stratus-prod; see vite_config_for there for why.
 import { defineConfig, mergeConfig } from 'vite';
 import devConfig from '../../vite/vite.dev.mts';
@@ -376,7 +392,7 @@ export default defineConfig(async env => {
 });
 WRAPPER
   rm -f "$wrapper_dir/vite.lean.mts"
-  echo .vite-cache/stratus-prod/vite.local.mts
+  echo ".vite-cache/stratus-prod/$file"
 }
 
 # Static mode writes two more wrapper configs next to vite.local.mts:
@@ -430,7 +446,13 @@ is_static_server() {
   [[ "$(ps -o command= -p "$1" 2>/dev/null || true)" == *vite.static.mts* ]]
 }
 
-server_mode() { if is_static_server "$1"; then echo static; else echo dev; fi; }
+is_review_server() {
+  [[ "$(ps -o command= -p "$1" 2>/dev/null || true)" == *vite.review.mts* ]]
+}
+
+server_mode() {
+  if is_static_server "$1"; then echo static; elif is_review_server "$1"; then echo review; else echo dev; fi
+}
 
 # Builds the worktree's Dash into $STATIC_OUT_DIR in the foreground. The full
 # output goes to $STATE_DIR/builds/<worktree>.log; on failure its tail is shown.
@@ -555,19 +577,21 @@ ensure_room() {
   fi
 }
 
+# start_one DIR [review]
 start_one() {
-  local dir port name node_bin vite_config
+  local dir port name node_bin vite_config mode="${2:-dev}" label=""
   dir=$(worktree_root "$1")
   [ -d "$dir/node_modules/.pnpm" ] || die "$dir has no node_modules; run pnpm install there first"
   port=$(port_for "$dir")
   name="prod:$(basename "$dir")"
 
-  ! check_port "$dir" "$port" dev || return 0
+  ! check_port "$dir" "$port" "$mode" || return 0
   ensure_room dev
 
   [ -n "${REX_SESSION:-}" ] || die "REX_SESSION is not set; run inside Rex"
   node_bin=$(command -v node)
-  vite_config=$(vite_config_for "$dir")
+  vite_config=$(vite_config_for "$dir" "$mode")
+  if [ "$mode" = review ]; then label="review, "; fi
 
   # BROWSER=none stops Vite's `open: true` from opening a tab per server.
   # dev-wrapper runs the given command with cwd src/apps/dash. The output goes
@@ -582,7 +606,7 @@ start_one() {
     "$node_bin" src/apps/dash/vite/dev-wrapper.mjs \
     "$node_bin" node_modules/vite/bin/vite.js --config "$vite_config" \
     --port "$port" --strictPort \
-    | jq -r --arg n "$name" --arg p "$port" '"\($n) started (block \(.block_ids[0])): https://localhost:\($p)/"'
+    | jq -r --arg n "$name" --arg p "$port" --arg l "$label" '"\($n) started (\($l)block \(.block_ids[0])): https://localhost:\($p)/"'
 }
 
 # Static mode: build in the foreground, then serve the build from a Rex tab and
@@ -719,9 +743,10 @@ case "${1:-}" in
   --config-path) vite_config_for "$(worktree_root "${2:-.}")" ;;
   --stop) stop_one "${2:-.}" ;;
   --static) start_static "${2:-.}" ;;
+  --review) start_one "${2:-.}" review ;;
   --rebuild) rebuild_static "${2:-.}" ;;
   --auto) start_one "${2:-.}" ;; # kept for older callers
-  -h | --help) sed -n '2,58p' "$0" | sed 's/^# \{0,1\}//' ;;
+  -h | --help) sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//' ;;
   -*) die "unknown option $1 (see --help)" ;;
   *) start_one "${1:-.}" ;;
 esac
