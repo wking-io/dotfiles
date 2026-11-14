@@ -8,6 +8,12 @@
       "url": "https://mcp.figma.com/mcp",
       "description": "Figma designs: read frames, components, variables, screenshots",
       "oauth": { "clientName": "Claude Code" }
+    },
+    "paper": {
+      "type": "stdio",
+      "command": "/Users/wking/.paper/bin/paper",
+      "args": ["mcp"],
+      "description": "Paper design canvas: read and edit Paper files"
     }
   }
 }
