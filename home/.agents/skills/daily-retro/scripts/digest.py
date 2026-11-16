@@ -39,7 +39,10 @@ CORRECTION = re.compile(
     r"we (don't|do not) use|still (see|seeing) no|am i crazy|what is that tab doing|"
     r"can (we|they|you) (not |just )|(doesn't|does not) feel like|not human readable|should just be using|should be using|"
     r"(isn\'t|is not|wasn\'t) (a good|the right|right|correct|what i)|should(n\'t| not) \w+ until|"
-    r"(is|are) (still )?broken|(doesn't|does not|don't|isn't|is not|aren't|not) (change|work|show|load)(s|ing)?\b|please ignore|^undo\b|"
+    r"(is|are) (still )?broken|(doesn't|does not|don't|isn't|is not|aren't) (change|work|show|load)(s|ing)?\b|\bnot (chang|work|show|load)(s|ing)\b|please ignore|^undo\b|"
+    # 2026-11-16 misses: "That is still wrong", "There should be no gaps", "You are closing the page too fast",
+    # "I don't have time to log in", "The rendering perf on this is like terrible".
+    r"still wrong|there should be no\b|you('re| are) \w+ing\b.{0,30}\btoo (fast|slow|soon|early|much)|i don'?t hav\s?e\s?time|\bterrible\b|"
     r"(can|could) (we|you) stop (putting|doing|making|adding|writing)|"
     r"not (to|on|into|against|off|from) (master|main|staging)|(split|put|change|move|turn|switch) (them|it|this|that|these) back|if i ask (for|you)|"
     r"how sure are you|do you have proof|did you (actually|find a real)|is it working)\b",
@@ -57,7 +60,9 @@ SYNTHETIC = re.compile(
     r"New change from the user|User decision:|Unblock notes from the parent|"  # orchestrator steers
     r"From the user[ ,:(]|Correction from the user:|Parent check-in on|Parent orchestrator:|From hq:|"  # relays
     r"(Update|Heads-up|FYI|Decision|Additional requirements) from |New task: read /|Wait for my next message|"  # parent-tab steers
-    r"Parent( update| follow-up)?:|New task from the parent|Queued for after|Task \(|[^\n]{0,80}\bRead /tmp/\S+ and (do|follow))",
+    r"Parent( update| follow-up)?:|Parent, queued|New task from the parent|Queued for after|Task \(|"
+    r"Your last request failed because|The user submitted the decision page|"  # fallback resumes, decision-page inbox
+    r"[^\n]{0,80}\bRead /tmp/\S+ and (do|follow))",
     re.I,
 )
 STOP = set("a an the to and or of for in on it is this that be we can you i me my our with as at do make "
