@@ -45,6 +45,9 @@ CORRECTION = re.compile(
     r"still wrong|there should be no\b|you('re| are) \w+ing\b.{0,30}\btoo (fast|slow|soon|early|much)|i don'?t hav\s?e\s?time|\bterrible\b|"
     r"(can|could) (we|you) stop (putting|doing|making|adding|writing)|"
     r"not (to|on|into|against|off|from) (master|main|staging)|(split|put|change|move|turn|switch) (them|it|this|that|these) back|if i ask (for|you)|"
+    # 2026-11-17 misses: "I am specifically talking about …", "Okay nevermind I need a deeper answer",
+    # "I can't seem to open that".
+    r"i('m| am) (specifically|actually|only) (talking|asking) about|\bnever ?mind\b|i can'?t (seem to )?(open|see|find|load|get to)\b|"
     r"how sure are you|do you have proof|did you (actually|find a real)|is it working)\b",
     re.I,
 )
@@ -61,6 +64,7 @@ SYNTHETIC = re.compile(
     r"From the user[ ,:(]|Correction from the user:|Parent check-in on|Parent orchestrator:|From hq:|"  # relays
     r"(Update|Heads-up|FYI|Decision|Additional requirements) from |New task: read /|Wait for my next message|"  # parent-tab steers
     r"Parent( update| follow-up)?:|Parent, queued|New task from the parent|Queued for after|Task \(|"
+    r"(Follow-up|New request) from the user|When your current step is done, read|The user decided\b|Phase [A-Z]: |"
     r"Your last request failed because|The user submitted the decision page|"  # fallback resumes, decision-page inbox
     r"[^\n]{0,80}\bRead /tmp/\S+ and (do|follow))",
     re.I,
@@ -163,11 +167,15 @@ def main() -> None:
                 continue
             m = e["message"]
             role = m.get("role")
+            # Pi retries transient provider errors itself: an assistant message right after
+            # the error means the turn went on, so no nudge was needed.
+            if s["model_errors"] and s["model_errors"][-1][2] is None and role in ("user", "assistant"):
+                s["model_errors"][-1][2] = role == "assistant" and m.get("stopReason") != "error"
             if role == "user":
                 s["prompts"].append((t, text_of(m.get("content")).strip()))
             elif role == "assistant":
                 if m.get("stopReason") == "error":  # provider error (401, connection): the turn ended with no output
-                    s["model_errors"].append((t, str(m.get("errorMessage") or "?")[:120]))
+                    s["model_errors"].append([t, str(m.get("errorMessage") or "?")[:120], None])
                 batch = {c.get("name") for c in m.get("content", []) if c.get("type") == "toolCall"}
                 for c in m.get("content", []):
                     if c.get("type") != "toolCall":
@@ -213,6 +221,7 @@ def main() -> None:
         "blocked": sum(len(s["blocked"]) for s in sessions),
         "read_enoent_same_batch": sum(s["race_reads"] for s in sessions),
         "model_errors": sum(len(s["model_errors"]) for s in sessions),
+        "model_errors_unrecovered": sum(1 for s in sessions for *_, ok in s["model_errors"] if not ok),
         "compactions": sum(s["compactions"] for s in sessions),
         "skills_loaded": dict(skills),
     }
@@ -224,10 +233,11 @@ def main() -> None:
     w("### Correction-like prompts (verify each; heuristic)\n")
     for s, t, p in corrections:
         w(f"- [{t:%H:%M}] ({s['name'] or os.path.basename(s['cwd'])}) {p[:300]!r}")
-    w("\n### Model errors (turn ended by a provider error; the user had to nudge)\n")
+    w("\n### Model errors (provider errors; untagged ones ended the turn, so someone had to nudge)\n")
     for s in sessions:
-        for t, msg in s["model_errors"]:
-            w(f"- [{t:%H:%M}] ({s['name'] or os.path.basename(s['cwd'])}) {msg}")
+        for t, msg, ok in s["model_errors"]:
+            tag = " (auto-retried)" if ok else ""
+            w(f"- [{t:%H:%M}] ({s['name'] or os.path.basename(s['cwd'])}) {msg}{tag}")
     w("\n### Tool error clusters\n")
     clusters = collections.defaultdict(list)
     for s, tool, arg, msg in errs:
