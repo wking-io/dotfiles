@@ -19,6 +19,8 @@ only, because it quotes work content):
   source of truth for what was tried. Format is in that file's header.
 - `metrics.jsonl`: one line of daily metrics, written by the digest script.
 - `reports/YYYY-MM-DD.md`: one report per run.
+- `reminders.md`: items the user asked to be reminded of at the retro,
+  open until they say done. Format is in that file's header.
 - `blog-candidates.md`: work proposed for the internal design blog, with
   status, so a candidate is offered once. Format is in that file's header.
 
@@ -48,8 +50,10 @@ before editing a skill or AGENTS.md.
    Read the whole digest. Done when you have read every section; if it is
    large, read it in chunks rather than sampling.
 
-2. **Load memory.** Read `backlog.md`, `blog-candidates.md` and the last 7
-   lines of `metrics.jsonl`.
+2. **Load memory.** Read `backlog.md`, `blog-candidates.md`, `reminders.md`
+   and the last 7 lines of `metrics.jsonl`. List every open reminder under
+   the report's `## Reminders` heading, and as a Done / Keep `choice` row on
+   the decision page; tick the ones the user marks Done.
    Also read the newest `~/.local/state/worktree-sweep/*.md` (the nightly
    worktree sweep). In the report, list the worktrees it removed, and flag kept
    ones that look abandoned (closed without merging, or no MR and idle) for
