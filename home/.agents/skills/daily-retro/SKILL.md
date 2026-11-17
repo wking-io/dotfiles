@@ -74,7 +74,8 @@ before editing a skill or AGENTS.md.
 
 3. **Verify applied items.** For each `applied` item, check its _watch_
    signal against today's digest (did the friction recur? was the new skill or
-   template used?). Update its status: `verified` after 3 active days without
+   template used?). For signals the digest doesn't count, `python3 <skill-dir>/scripts/grep.py
+   cmd|user|result|asst '<regex>'` searches the day's tool calls, prompts, results or replies. Update its status: `verified` after 3 active days without
    recurrence, `regressed` if it recurred (note the session and why), else
    leave `applied` and append today's observation. Done when every applied
    item has a dated observation line.
