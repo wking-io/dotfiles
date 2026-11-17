@@ -96,6 +96,10 @@ before editing a skill or AGENTS.md.
    that removes the friction, its target path, and a watch signal the
    digest can observe. Done when each new item has all fields from the
    backlog format.
+   The backlog holds process changes only (prompts, skills, tools, rules).
+   Work state (an MR to land, a branch to rebase, a ticket to close, a
+   project decision) belongs to bento: list it under the report's `## Work
+   for bento` heading, where the 16:30 `bento-wrap` picks it up.
 
 6. **Report.** Write `reports/YYYY-MM-DD.md`: metrics vs the 7-day trend,
    verification results, ranked proposals, design blog candidates (lens 8),
