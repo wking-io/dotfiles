@@ -7,13 +7,20 @@
     "figma": {
       "url": "https://mcp.figma.com/mcp",
       "description": "Figma designs: read frames, components, variables, screenshots",
-      "oauth": { "clientName": "Claude Code" }
+      "oauth": {
+        "clientName": "Claude Code"
+      }
     },
     "paper": {
       "type": "stdio",
       "command": "/Users/wking/.paper/bin/paper",
-      "args": ["mcp"],
+      "args": [
+        "mcp"
+      ],
       "description": "Paper design canvas: read and edit Paper files"
+    },
+    "cloudflare": {
+      "url": "https://mcp.cloudflare.com/mcp"
     }
   }
 }
