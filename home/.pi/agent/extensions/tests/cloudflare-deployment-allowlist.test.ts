@@ -217,6 +217,7 @@ test("ignores the arguments of read-only search commands, even in pipelines", ()
 		"cd /tmp && rg -n 'cloudflare_workers_script' iac.mdx | head -30; rg -n -i 'npx wrangler|deploy command' builds-config.mdx",
 		"cd src/workers-sdk; rg -n --no-heading 'performApiFetchBase\\(|fetchInternalBase' packages/wrangler/src | head; rg -n 'annotations' packages/deploy-helpers/src packages/wrangler/src/deploy | head -30",
 		"cd src/cloudflare-docs; git ls-tree -r --name-only HEAD src/content/docs/workers | grep -i -E 'version|deploy|tag' | head -20",
+		"cd packages && git show origin/main:packages/kumo-docs-astro/wrangler.jsonc | head -60; git show origin/main:packages/kumo-docs-astro/package.json | grep -n 'deploy\\|\"build\"'; git show origin/main:ci/versioning/deploy-kumo-docs-staging.sh | head -40",
 	])
 		assert.equal(decide(command, cwd, policy)._tag, "unrelated", command);
 	for (const command of [
@@ -229,6 +230,8 @@ test("ignores the arguments of read-only search commands, even in pipelines", ()
 		"cd packages; wrangler deploy",
 		"cd packages; bash -c 'wrangler deploy'",
 		"cd packages; rg x . | xargs wrangler deploy",
+		"git grep -O wrangler deploy | head",
+		"git -c core.pager=sh grep wrangler deploy | head",
 	])
 		assert.equal(decide(command, cwd, policy)._tag, "block", command);
 });

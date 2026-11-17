@@ -512,7 +512,15 @@ function withoutQuotedLiterals(text: string): string {
  * `rg 'wrangler deploy'`) are never a deploy. isReadOnlyInvocation excludes the flags that let some
  * of them run other programs.
  */
-const READ_ONLY_COMMANDS = new Set(["ls", "grep", "rg", "head", "tail", "wc", "cat", "sed", "find"]);
+const READ_ONLY_COMMANDS = new Set(["ls", "grep", "rg", "head", "tail", "wc", "cat", "sed", "find", "git"]);
+
+/** git subcommands that only print (`git show origin/main:wrangler.jsonc`, retro R-20261116-2). */
+const GIT_READ_ONLY_SUBCOMMANDS = new Set([
+	"show", "log", "diff", "blame", "grep", "ls-files", "ls-tree", "cat-file", "rev-parse", "status",
+]);
+
+/** git flags that run a configured or given program (diff drivers, textconv, pager, rebase exec). */
+const GIT_PROGRAM_FLAG = /^(?:--ext-diff|--textconv|--exec(?:=|$)|-O|--open-files-in-pager)/;
 
 /** Line-range prints such as `436,458p` or `5p`; other sed scripts can write files or, in GNU sed, run commands (`e`). */
 const SED_PRINT_RANGE_SCRIPT = /^['"]?\d+(?:,(?:\d+|\$))?p['"]?$/;
@@ -526,6 +534,9 @@ function isReadOnlyInvocation(part: string, words: readonly string[]): boolean {
 	if (name === "rg") return !args.some((word) => /^--pre(?:=|$)/.test(word));
 	if (name === "find") return !args.some((word) => /^-(?:exec|execdir|ok|okdir|delete)$/.test(word));
 	if (name === "sed") return args[0] === "-n" && SED_PRINT_RANGE_SCRIPT.test(args[1] ?? "");
+	// `git -c …` or `git -C …` puts a flag first, so it is judged as usual.
+	if (name === "git")
+		return GIT_READ_ONLY_SUBCOMMANDS.has(args[0] ?? "") && !args.some((word) => GIT_PROGRAM_FLAG.test(word));
 	return true;
 }
 
