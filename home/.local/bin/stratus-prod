@@ -23,7 +23,8 @@
 # the cap first stops an idle one. A server is idle when no browser is
 # connected, no pi process works in its worktree, and it is older than
 # STRATUS_PROD_IDLE_MINUTES (default 30). --reap stops idle servers and any
-# server above STRATUS_PROD_MAX_GB (default 10) with no browser connected. It
+# server above STRATUS_PROD_MAX_GB (default 10) with no browser connected (review
+# servers only after STRATUS_PROD_IDLE_MINUTES without one). It
 # also stops abandoned servers: no browser for STRATUS_PROD_ABANDONED_HOURS
 # (default 4), even with a pi session open in the worktree (a pi session left
 # open kept one alive 42 h at 6 GB).
@@ -711,7 +712,12 @@ reap() {
       mkdir -p "$LAST_BROWSER_DIR" && touch "$LAST_BROWSER_DIR/$port"
     elif is_idle "$port" "$pid" "$dir"; then
       reason="idle (no browser, no pi session, up $(age_minutes "$pid")m)"
-    elif [ "$mb" -gt $((MAX_GB * 1024)) ]; then
+    # Review servers reach 20-44 GB by design and their URL goes to a human, who may
+    # take a while to open it: apply the size limit only after IDLE_MINUTES without a
+    # browser (three review URLs died within 8 min on 2026-11-17, retro R-20261117-2).
+    elif [ "$mb" -gt $((MAX_GB * 1024)) ] &&
+      { [ "$(server_mode "$pid")" != review ] ||
+        [ "$(minutes_without_browser "$port" "$pid")" -ge "$IDLE_MINUTES" ]; }; then
       reason="$((mb / 1024)) GB with no browser connected (limit ${MAX_GB} GB)"
     elif [ "$(minutes_without_browser "$port" "$pid")" -ge $((ABANDONED_HOURS * 60)) ]; then
       reason="abandoned (no browser for $(minutes_without_browser "$port" "$pid")m, limit ${ABANDONED_HOURS} h)"
