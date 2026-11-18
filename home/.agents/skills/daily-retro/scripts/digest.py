@@ -48,7 +48,10 @@ CORRECTION = re.compile(
     # 2026-11-17 misses: "I am specifically talking about …", "Okay nevermind I need a deeper answer",
     # "I can't seem to open that".
     r"i('m| am) (specifically|actually|only) (talking|asking) about|\bnever ?mind\b|i can'?t (seem to )?(open|see|find|load|get to)\b|"
-    r"how sure are you|do you have proof|did you (actually|find a real)|is it working)\b",
+    r"how sure are you|do you have proof|did you (actually|find a real)|is it working|"
+    # 2026-11-18 misses: "This still isn't working. why? Fix it", "Why wont this work?",
+    # "I am going to lose it", "Wait the whole point of middle truncate is …".
+    r"still \S{0,8} ?working|why won'?t (this|it)|going to lose it|the whole point)\b",
     re.I,
 )
 # Review-bot output (gsa_claude "OpenCode Code Review" notes) pasted into a prompt by the user.
@@ -66,6 +69,7 @@ SYNTHETIC = re.compile(
     r"Parent( update| follow-up)?:|Parent, queued|New task from the parent|Queued for after|Task \(|"
     r"(Follow-up|New request) from the user|When your current step is done, read|The user decided\b|Phase [A-Z]: |"
     r"Your last request failed because|The user submitted the decision page|"  # fallback resumes, decision-page inbox
+    r"(New )?[Ss]tanding rule from |Worker \S+ stopped|"  # relayed rules, worker wake-ups
     r"[^\n]{0,80}\bRead /tmp/\S+ and (do|follow))",
     re.I,
 )
@@ -207,7 +211,14 @@ def main() -> None:
     out = []
     w = out.append
     prompts = [(s, t, p) for s in sessions for t, p in s["prompts"]]
-    human = [(s, t, p) for s, t, p in prompts if not SYNTHETIC.match(p)]
+    # One text sent to many tabs at once (a `rex send` loop) is a broadcast, not a human ask.
+    # 2026-11-18: one rule sent to 107 tabs counted as 117 human prompts.
+    fan = collections.defaultdict(set)
+    for s, t, p in prompts:
+        fan[p[:120]].add(id(s))
+    broadcast = {k for k, v in fan.items() if len(v) >= 5}
+    is_synth = lambda p: bool(SYNTHETIC.match(p)) or p[:120] in broadcast
+    human = [(s, t, p) for s, t, p in prompts if not is_synth(p)]
     corrections = [(s, t, p) for s, t, p in human
                    if CORRECTION.search(p[:200]) or (len(p) < 200 and INSTEAD_OF.search(p))]
     errs = [(s, *e) for s in sessions for e in s["errors"]]
@@ -216,6 +227,7 @@ def main() -> None:
     metrics = {
         "date": label, "sessions": len(sessions), "human_prompts": len(human),
         "synthetic_prompts": len(prompts) - len(human), "corrections": len(corrections),
+        "broadcast_prompts": sum(1 for _, _, p in prompts if p[:120] in broadcast and not p.startswith("Compaction")),
         "tool_calls": sum(tools.values()), "tool_errors": len(errs),
         "error_rate": round(len(errs) / max(1, sum(tools.values())), 4),
         "blocked": sum(len(s["blocked"]) for s in sessions),
@@ -287,7 +299,16 @@ def main() -> None:
     w("\nTool calls: " + ", ".join(f"{k}={v}" for k, v in tools.most_common()))
 
     w("\n## Sessions\n")
+    # Tabs that only received synthetic or broadcast prompts and barely acted: one line, not a section each.
+    quiet = [s for s in sessions if s["prompts"] and all(is_synth(p) for _, p in s["prompts"])
+             and not any(SYNTHETIC.match(p) and not p.startswith("Compaction") and p[:120] not in broadcast for _, p in s["prompts"])
+             and sum(s["tools"].values()) <= 3 and not s["errors"] and not s["model_errors"]]
+    if quiet:
+        w(f"{len(quiet)} sessions only received broadcasts and made ≤3 tool calls (not listed): "
+          + ", ".join(s["name"] or os.path.basename(s["cwd"]) for s in quiet[:40]) + ("…" if len(quiet) > 40 else "") + "\n")
     for s in sessions:
+        if s in quiet:
+            continue
         dur = (s["last"] - s["first"]).total_seconds() / 60
         title = s["name"] or "(unnamed)"
         born = re.match(r"(\d{4}-\d{2}-\d{2})T", os.path.basename(s["file"]))
@@ -297,7 +318,7 @@ def main() -> None:
           f"{s['compactions']} compactions, skills: {dict(s['skills']) or '-'}  \n`{s['file'].replace(HOME, '~')}`\n")
         for t, p in s["prompts"]:
             p1 = " ⏎ ".join(p.split("\n"))
-            lim = 240 if SYNTHETIC.match(p) else args.max_prompt
+            lim = 240 if is_synth(p) else args.max_prompt
             w(f"- [{t:%H:%M}] {p1[:lim]}{'…' if len(p1) > lim else ''}")
         w("")
 
