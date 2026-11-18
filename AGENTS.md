@@ -39,6 +39,7 @@ macOS dev env via GNU Stow. Fish + Neovim + Git + pi.
 | Neovim keymap | `home/.config/nvim/lua/wking/keymaps.lua` |
 | Starship prompt | `home/.config/starship.toml` |
 | Agent skill | `home/.agents/skills/<name>/SKILL.md` |
+| Third-party skill (install/update from source) | `skills-sync add <pkg> --skill <name>` / `skills-sync update`; never bare `npx skills`, which replaces the dotfiles links with real dirs |
 | Pi extension | `home/.pi/agent/extensions/<name>/` |
 | Pi settings | `home/.pi/agent/settings.json` |
 | Git identity | Work (wking@cloudflare.com) by default; personal via `home/.config/git/personal_config` for `~/Developer/personal/` |
