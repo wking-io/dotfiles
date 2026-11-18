@@ -97,7 +97,7 @@ Follow the `pr` skill's template, with these DESENG conventions from recent merg
 - **Context**: Jira link, the trigger (Sentry/Chat/parent MR), the introducing commit and MR, the Kumo gap if any, and what is out of scope.
 - **How to test**: where the change lives in the UI (localhost URL and the sidebar path to reach it), numbered steps, and the automated test that covers it.
 - **Screenshots & Videos**: for UI proof, state that the screenshots come from a local build of this branch proxied to production (`localhost:<port>`) (before = `staging` code, after = this branch), using synthetic data.
-- Reviewers: suggest `mrothenberg` (reviewer on most DESENG MRs) and ask before adding. To ask code-owner teams for review, use `mr-review-rooms`.
+- Reviewers: leave them empty, and skip `/request_review` lines even where Stratus's `pr` skill requires one. The user assigns reviewers. In the reply, name the code owners who must approve and offer `mr-review-rooms` for the ping.
 
 Then add the MR URL as a comment on the Jira ticket (`jira_mcp_server_update_jira_ticket` with `comment`).
 
