@@ -65,14 +65,6 @@ The user reviews for these; meet them on the first pass:
   branches that one integration tab combines into the single MR branch; they
   do not open their own MRs.
 
-## Merge requests
-
-- **No reviewers.** Never assign or request reviewers on an MR: no
-  `reviewer_ids`, `--reviewer`, or `/request_review` or `/assign_reviewer`
-  quick actions, even when a repo skill (Stratus `pr`) requires one. The
-  user picks reviewers. Say which code owners must approve, and offer a ping
-  draft (`mr-review-rooms`).
-
 ## Cloudflare
 
 When interacting with Cloudflare, use the cf CLI unless the project has a Wrangler configuration file.
