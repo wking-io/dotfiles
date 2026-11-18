@@ -455,6 +455,50 @@ test("fails closed when cf project discovery cannot identify a Worker", () => {
 	if (decision._tag === "block") assert.match(decision.reason, /project discovery/);
 });
 
+// Retro R-20261117-5: `cf migrate` replaced wrangler.jsonc with cloudflare.config.ts in design-site.
+test("resolves cf deploy from a static cloudflare.config.ts Worker name", () => {
+	const cwd = mkdtempSync(join(tmpdir(), "cloudflare-cf-config-"));
+	try {
+		writeFileSync(join(cwd, "package.json"), JSON.stringify({ devDependencies: { cf: "1.0.0-rc.1" } }));
+		const config = join(cwd, "cloudflare.config.ts");
+		writeFileSync(
+			config,
+			'import { defineConfig } from "cf/config";\n\nexport default defineConfig({\n\t// Design Engineering.\n\taccountId: "abc",\n\tworker: {\n\t\tname: "design-site",\n\t\tcompatibilityDate: "2026-09-11",\n\t},\n});\n',
+		);
+		const policy = makePolicy({ "design-site": ["production"] });
+		assert.equal(decide("cf deploy dist --mode production", cwd, policy)._tag, "allow");
+		assert.equal(decide("cf deploy dist --mode staging", cwd, policy)._tag, "block");
+		assert.equal(decide("cf deploy dist", cwd, policy)._tag, "block");
+		assert.equal(decide("cf deploy dist --mode production --worker other", cwd, policy)._tag, "block");
+
+		for (const computed of [
+			'export default defineConfig({ worker: { name: `design-${mode}`, compatibilityDate: "2026-09-11" } });',
+			'export default defineConfig(({ mode }) => ({ worker: { name: "design-site" } }));',
+			'export default defineConfig({ worker: { name: "design-site", ...overrides } });',
+			'export default defineConfig({ worker: { name: "design-site", name: process.env.NAME } });',
+			'export default defineConfig({ worker: { name: "design-" + suffix } });',
+		]) {
+			writeFileSync(config, computed);
+			assert.equal(decide("cf deploy dist --mode production", cwd, policy)._tag, "block", computed);
+		}
+	} finally {
+		rmSync(cwd, { recursive: true, force: true });
+	}
+});
+
+test("treats cf help, cf docs and text filters as text", () => {
+	const cwd = makeJsonWorkerProject();
+	const policy = makePolicy({});
+	for (const command of [
+		`cd ${cwd} && cf deploy --help 2>&1 | head -50`,
+		"cd /tmp && cf help deploy 2>&1 | head -60",
+		`cd /tmp && cf docs search "deploy static Astro site with cf CLI" 2>/dev/null | jq -r '.[] | "\\(.title) — \\(.url)"'; curl -sSL --max-time 30 https://developers.cloudflare.com/cf/projects/index.md | grep -n -i -B3 -A15 "assets-only\\|directory\\]" | head -80`,
+		`cd ${cwd}; ls | head -20 | tr '\\n' ' '; echo; ls wrangler.* 2>/dev/null && grep -h -E '"name"|account_id|routes' wrangler.* | head; jq -r '(.dependencies//{})|keys|join(" ")' package.json 2>/dev/null | cut -c1-250; grep -i -E "access|deploy|url|https" README.md 2>/dev/null | head -6`,
+	])
+		assert.equal(decide(command, cwd, policy)._tag, "unrelated", command);
+	assert.equal(decide("cf deploy --mode production -- --help", cwd, policy)._tag, "block");
+});
+
 test("authorizes direct Alchemy deployments by canonical project and exact stage", () => {
 	const workspace = makeAlchemyWorkspace();
 	const policy = makeAlchemyPolicy([

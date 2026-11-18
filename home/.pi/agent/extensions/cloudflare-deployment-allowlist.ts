@@ -23,7 +23,14 @@ const CF_VALUE_FLAGS = new Set([
 	"--zone",
 	"-z",
 	"--local-endpoint",
+	"--persist-to",
+	"--secrets-file",
+	"--worker",
+	"--dispatch-namespace",
+	"--containers-rollout",
 ]);
+/** Typed cf project configs, in the order cf looks for them. */
+const CF_PROJECT_CONFIG_NAMES = ["cloudflare.config.ts", "cloudflare.config.js", "cloudflare.config.mjs"];
 const ALCHEMY_VALUE_FLAGS = new Set([
 	"--stage",
 	"--profile",
@@ -512,7 +519,9 @@ function withoutQuotedLiterals(text: string): string {
  * `rg 'wrangler deploy'`) are never a deploy. isReadOnlyInvocation excludes the flags that let some
  * of them run other programs.
  */
-const READ_ONLY_COMMANDS = new Set(["ls", "grep", "rg", "head", "tail", "wc", "cat", "sed", "find", "git"]);
+const READ_ONLY_COMMANDS = new Set([
+	"ls", "grep", "rg", "head", "tail", "wc", "cat", "sed", "find", "git", "tr", "cut", "sort", "uniq",
+]);
 
 /** git subcommands that only print (`git show origin/main:wrangler.jsonc`, retro R-20261116-2). */
 const GIT_READ_ONLY_SUBCOMMANDS = new Set([
@@ -533,6 +542,8 @@ function isReadOnlyInvocation(part: string, words: readonly string[]): boolean {
 	const args = words.slice(1);
 	if (name === "rg") return !args.some((word) => /^--pre(?:=|$)/.test(word));
 	if (name === "find") return !args.some((word) => /^-(?:exec|execdir|ok|okdir|delete)$/.test(word));
+	// `--compress-program` runs a program; `-o` writes a file.
+	if (name === "sort") return !args.some((word) => /^(?:--compress-program|--output|-o)/.test(word));
 	if (name === "sed") return args[0] === "-n" && SED_PRINT_RANGE_SCRIPT.test(args[1] ?? "");
 	// `git -c …` or `git -C …` puts a flag first, so it is judged as usual.
 	if (name === "git")
@@ -562,7 +573,24 @@ const TEXT_PIPE_SINKS = new Set(["tail", "head", "grep", "rg", "wc", "jq", "cat"
  * piped into anything but a text filter (TEXT_PIPE_SINKS) keeps its text, since that may execute it.
  */
 export function withoutTextArguments(command: string): string {
-	// Split on separators outside quotes: parts alternate segment, separator, segment, ""
+	const parts = splitOutsideQuotes(command);
+	// An unterminated quote hides where commands end: keep everything.
+	if (parts === undefined) return command;
+	return parts
+		.map((part, index) => {
+			if (index % 2 === 1) return part;
+			const pipedInto = parts[index + 1] === "|" ? (parts[index + 2] ?? "").trim().split(/\s+/)[0] : undefined;
+			if (pipedInto !== undefined && !TEXT_PIPE_SINKS.has(executableName(pipedInto))) return part;
+			return withoutTextArgumentsInSegment(part);
+		})
+		.join("");
+}
+
+/**
+ * Splits on shell separators outside quotes; parts alternate segment, separator, segment. Undefined
+ * for an unterminated quote.
+ */
+function splitOutsideQuotes(command: string): string[] | undefined {
 	const parts: string[] = [];
 	let quote: "'" | '"' | undefined;
 	let start = 0;
@@ -587,17 +615,9 @@ export function withoutTextArguments(command: string): string {
 		index += separator.length - 1;
 		start = index + 1;
 	}
-	// An unterminated quote hides where commands end: keep everything.
-	if (quote !== undefined) return command;
+	if (quote !== undefined) return undefined;
 	parts.push(command.slice(start));
-	return parts
-		.map((part, index) => {
-			if (index % 2 === 1) return part;
-			const pipedInto = parts[index + 1] === "|" ? (parts[index + 2] ?? "").trim().split(/\s+/)[0] : undefined;
-			if (pipedInto !== undefined && !TEXT_PIPE_SINKS.has(executableName(pipedInto))) return part;
-			return withoutTextArgumentsInSegment(part);
-		})
-		.join("");
+	return parts;
 }
 
 /** Conservative deployment hint for commands the tokenizer cannot resolve statically. */
@@ -606,20 +626,38 @@ function mentionsPossibleDeployment(command: string): boolean {
 	return mentionsCloudflareDeployment(code) || STANDALONE_DEPLOY_WORD.test(code);
 }
 
+/** `cf help …` and `cf docs …` only print help or search results (retro R-20261117-5). */
+const CF_TEXT_COMMAND = /^\s*(?:[A-Za-z_]\w*=\S*\s+)*(?:(?:npx|pnpx|bunx|vpx)\s+)?cf(?:@\S+)?\s+(?:help|docs)(?=\s|$)/;
+
+function isCfTextInvocation(invocation: DeploymentInvocation): boolean {
+	const separator = invocation.args.indexOf("--");
+	const options = separator === -1 ? invocation.args : invocation.args.slice(0, separator);
+	return (
+		invocation.cli === "cf" &&
+		(options.some((argument) => argument === "--help" || argument === "-h") ||
+			["help", "docs"].includes(deploymentCommandWords(invocation)[0] ?? ""))
+	);
+}
+
 /**
  * Drops shell segments that only print CLI help (`npx wrangler deploy --help 2>&1 | grep route`), so
  * piping or redirecting help text is not read as an ambiguous deploy. Segments with command
  * substitution keep their text, since the substituted command could be anything, and so do segments
  * with a bare `--`, after which `-h` goes to a script (`npm run deploy -- -h`) that may ignore it.
+ * Splits outside quotes (`grep -h -E 'a|b'`), and a `--help` inside quotes does not count.
  */
 function withoutHelpInvocations(command: string): string {
-	return command
-		.split(/(\n|;|&&|\|\||\|)/)
-		.map((segment) =>
-			/(?:^|\s)(?:--help|-h)(?=\s|$)/.test(segment) && !/\$\(|`|(?:^|\s)--(?=\s|$)/.test(segment)
+	const parts = splitOutsideQuotes(command);
+	if (parts === undefined) return command;
+	return parts
+		.map((segment, index) => {
+			if (index % 2 === 1) return segment;
+			const bare = withoutQuotedLiterals(segment);
+			return (/(?:^|\s)(?:--help|-h)(?=\s|$)/.test(bare) || CF_TEXT_COMMAND.test(bare)) &&
+				!/\$\(|`|(?:^|\s)--(?=\s|$)/.test(segment)
 				? ""
-				: segment,
-		)
+				: segment;
+		})
 		.join("");
 }
 
@@ -1624,6 +1662,70 @@ function readCfPrebuiltWorkerName(cwd: string): Result<string, CloudflareDeploym
 	return { _tag: "ok", value: value.name };
 }
 
+/**
+ * Every property of a static object literal, or undefined when any entry is not `key: value`
+ * (a spread, shorthand, method or getter could set a key this cannot read).
+ */
+function readStaticTypeScriptObjectProperties(
+	contents: string,
+	objectStart: number,
+): ReadonlyMap<string, number> | undefined {
+	if (contents[objectStart] !== "{") return undefined;
+	const properties = new Map<string, number>();
+	let index = objectStart + 1;
+	while (index < contents.length) {
+		index = skipStaticTypeScriptTrivia(contents, index);
+		if (contents[index] === "}") return properties;
+		const literalKey = readStaticTypeScriptString(contents, index);
+		const key = literalKey?.value ?? contents.slice(index).match(/^[A-Za-z_$][A-Za-z0-9_$]*/)?.[0];
+		if (key === undefined) return undefined;
+		index = skipStaticTypeScriptTrivia(contents, literalKey?.end ?? index + key.length);
+		if (contents[index] !== ":") return undefined;
+		const valueStart = skipStaticTypeScriptTrivia(contents, index + 1);
+		// A repeated key: the later one wins at runtime, so neither can be trusted.
+		if (properties.has(key)) return undefined;
+		properties.set(key, valueStart);
+		const valueEnd = skipStaticTypeScriptExpression(contents, valueStart);
+		if (valueEnd === undefined) return undefined;
+		if (contents[valueEnd] === "}") return properties;
+		index = valueEnd + 1;
+	}
+	return undefined;
+}
+
+/**
+ * The Worker name in `export default defineConfig({ worker: { name: "literal" } })`. A function or
+ * promise passed to defineConfig, or a computed name, can depend on --mode or the environment, so
+ * it stays unresolved and the deploy stays blocked.
+ */
+function readCfProjectWorkerName(configPath: string): Result<string, CloudflareDeploymentBlocked> {
+	let contents: string;
+	try {
+		contents = readFileSync(configPath, "utf8");
+	} catch (cause) {
+		return blocked(
+			`cannot read cf project config ${configPath}: ${cause instanceof Error ? cause.message : String(cause)}.`,
+		);
+	}
+	const unresolved = blocked<string>(
+		`cf project config ${configPath} needs \`export default defineConfig({ worker: { name: "…" } })\` with a string literal name; a computed name cannot be authorized.`,
+	);
+	const exports = [...contents.matchAll(/\bexport\s+default\s+/g)];
+	const exported = exports[0];
+	if (exports.length !== 1 || exported === undefined) return unresolved;
+	let rootStart = exported.index + exported[0].length;
+	const call = /^defineConfig\s*\(/.exec(contents.slice(rootStart));
+	if (call !== null) rootStart = skipStaticTypeScriptTrivia(contents, rootStart + call[0].length);
+	const root = readStaticTypeScriptObjectProperties(contents, rootStart);
+	const workerStart = root?.get("worker");
+	const worker = workerStart === undefined ? undefined : readStaticTypeScriptObjectProperties(contents, workerStart);
+	const nameStart = worker?.get("name");
+	const name = nameStart === undefined ? undefined : readStaticTypeScriptString(contents, nameStart);
+	if (name === undefined || name.value.length === 0) return unresolved;
+	if (![",", "}"].includes(contents[skipStaticTypeScriptTrivia(contents, name.end)] ?? "")) return unresolved;
+	return { _tag: "ok", value: name.value };
+}
+
 function confirmCfWranglerProject(cwd: string): Result<undefined, CloudflareDeploymentBlocked> {
 	const manifestPath = findFileUpward(cwd, ["package.json", "pyproject.toml", "Cargo.toml"]);
 	if (manifestPath === undefined)
@@ -1684,8 +1786,25 @@ function resolveCfTarget(
 		return blocked(
 			"cf deploy requires an explicit --mode/-m because its omitted deployment mode cannot be resolved confidently.",
 		);
+	for (const flag of ["--worker", "--dispatch-namespace"]) {
+		if (intent.args.some((argument) => argument === flag || argument.startsWith(`${flag}=`)))
+			return blocked(`cf deploy ${flag} changes which Worker is deployed; the guard cannot authorize it.`);
+	}
 	if (hasEnabledBooleanFlag(intent.args, "--prebuilt")) {
 		const worker = readCfPrebuiltWorkerName(intent.cwd);
+		return worker._tag === "err"
+			? worker
+			: { _tag: "ok", value: { worker: worker.value, environment: mode.value } };
+	}
+	const cfConfigPath = findFileUpward(intent.cwd, CF_PROJECT_CONFIG_NAMES);
+	if (cfConfigPath !== undefined) {
+		const wranglerPath = findWranglerConfiguration(intent.cwd);
+		const siblings = CF_PROJECT_CONFIG_NAMES.filter((name) => existsSync(join(dirname(cfConfigPath), name)));
+		if (siblings.length > 1)
+			return blocked(`cf project discovery found several configs in ${dirname(cfConfigPath)}: ${siblings.join(", ")}.`);
+		if (wranglerPath !== undefined && !relative(dirname(cfConfigPath), dirname(wranglerPath)).startsWith(".."))
+			return blocked(`cf project discovery found both ${cfConfigPath} and ${wranglerPath}; the Worker cannot be resolved with confidence.`);
+		const worker = readCfProjectWorkerName(cfConfigPath);
 		return worker._tag === "err"
 			? worker
 			: { _tag: "ok", value: { worker: worker.value, environment: mode.value } };
@@ -2242,6 +2361,7 @@ function evaluateCloudflareDeploymentCommandWithCache(
 			}
 			continue;
 		}
+		if (isCfTextInvocation(invocation)) continue;
 		const destructiveDecision = destructiveDeploymentDecision(invocation);
 		if (destructiveDecision !== undefined) return destructiveDecision;
 		const intent = deploymentIntent(invocation);
