@@ -231,11 +231,11 @@
       "source": "cloudflare/skills",
       "sourceType": "github",
       "sourceUrl": "https://github.com/cloudflare/skills.git",
-      "commit": "cbf893b954222276bf1af57e5f23379231e0efb9",
+      "commit": "5108325ecceabc899c761e07aa617b09c02445ee",
       "skillPath": "skills/web-perf/SKILL.md",
       "skillFolderHash": "f50f5e7f34021937059dbda12e8f990006ab0fd1",
       "installedAt": "2026-11-17T15:02:57.137Z",
-      "updatedAt": "2026-11-17T15:02:57.137Z"
+      "updatedAt": "2026-11-18T14:09:44.633Z"
     },
     "workers-best-practices": {
       "source": "cloudflare/skills",
