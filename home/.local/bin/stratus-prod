@@ -6,6 +6,7 @@
 #   stratus-prod [WORKTREE_DIR]   start (or report) the server for a worktree (default: cwd's worktree)
 #   stratus-prod --static [DIR]   build the worktree's Dash once and serve the build (for screenshots)
 #   stratus-prod --review [DIR]   dev server in Stratus's own `pnpm prod` mode (bundled), for a human reviewer
+#   DASH_MSW=true stratus-prod [--review] [DIR]   same, with the MSW mock-scenario toolbar (`pnpm prod:msw`)
 #   stratus-prod --rebuild [DIR]  rebuild a running static server's files in place (keeps the session)
 #   stratus-prod --stop [DIR]     stop the server for a worktree and close its Rex tab
 #   stratus-prod --status         every running server: port, memory, browsers, pi sessions, age
@@ -595,13 +596,15 @@ start_one() {
   if [ "$mode" = review ]; then label="review, "; fi
 
   # BROWSER=none stops Vite's `open: true` from opening a tab per server.
+  # DASH_MSW=true (as `pnpm prod:msw` sets it) turns on the MSW scenario
+  # toolbar; the Rex tab does not inherit the caller's environment.
   # dev-wrapper runs the given command with cwd src/apps/dash. The output goes
   # through auth_log_filter, which shows every line in the tab and copies the
   # sign-in ones to $AUTH_LOG_DIR.
   mkdir -p "$AUTH_LOG_DIR"
   rex_cli window new -s "$REX_SESSION" "$name" -c "$dir" --keep-open --focus=false --json -- \
     env BROWSER=none DASH_TARGET_URL=https://dash.cloudflare.com \
-    NODE_OPTIONS=--max_old_space_size=8192 STRATUS_AUTH_DEBUG=true \
+    NODE_OPTIONS=--max_old_space_size=8192 STRATUS_AUTH_DEBUG=true DASH_MSW="${DASH_MSW:-}" \
     AUTH_LOG_DIR="$AUTH_LOG_DIR" AUTH_LOG_NAME="$(basename "$dir")" \
     bash -c "$AUTH_LOG_PIPELINE" stratus-prod \
     "$node_bin" src/apps/dash/vite/dev-wrapper.mjs \
