@@ -54,6 +54,8 @@ CORRECTION = re.compile(
     r"still \S{0,8} ?working|why won'?t (this|it)|going to lose it|the whole point)\b",
     re.I,
 )
+# A fresh-topic prompt is still a correction when it points back at earlier work.
+STILL_OR_AGAIN = re.compile(r"\b(still|again|you|your|yesterday)\b", re.I)
 # Review-bot output (gsa_claude "OpenCode Code Review" notes) pasted into a prompt by the user.
 PASTED_REVIEW = re.compile(r"\[(WARNING|CRITICAL|SUGGESTION)\]\s*⚠|OpenCode Code Review")
 # "instead of" is a correction when it addresses the agent ("can you use X instead of Y");
@@ -143,7 +145,7 @@ def main() -> None:
         s = {
             "file": f, "cwd": head.get("cwd", "?"), "name": None, "prompts": [], "errors": [],
             "tools": collections.Counter(), "skills": collections.Counter(), "compactions": 0,
-            "first": None, "last": None, "blocked": [], "slow": [], "race_reads": 0, "model_errors": [],
+            "first": None, "last": None, "last_asst": None, "fresh": set(), "blocked": [], "slow": [], "race_reads": 0, "model_errors": [],
         }
         calls = {}
         for e in ents:
@@ -160,6 +162,8 @@ def main() -> None:
                             calls[c["id"]] = c
                 continue
             t = parse_ts(ts)
+            if e.get("type") == "message" and e["message"].get("role") == "assistant":
+                s["last_asst"] = t
             if not (start <= t < end):
                 continue
             seen.add(eid)
@@ -177,6 +181,10 @@ def main() -> None:
                 s["model_errors"][-1][2] = role == "assistant" and m.get("stopReason") != "error"
             if role == "user":
                 s["prompts"].append((t, text_of(m.get("content")).strip()))
+                # First prompt after 2+ h with no reply opens a new topic, so "X is not working"
+                # reports a problem rather than correcting the agent (2026-11-19 webcam ask).
+                if not s["last_asst"] or (t - s["last_asst"]).total_seconds() > 7200:
+                    s["fresh"].add(t)
             elif role == "assistant":
                 if m.get("stopReason") == "error":  # provider error (401, connection): the turn ended with no output
                     s["model_errors"].append([t, str(m.get("errorMessage") or "?")[:120], None])
@@ -220,7 +228,8 @@ def main() -> None:
     is_synth = lambda p: bool(SYNTHETIC.match(p)) or p[:120] in broadcast
     human = [(s, t, p) for s, t, p in prompts if not is_synth(p)]
     corrections = [(s, t, p) for s, t, p in human
-                   if CORRECTION.search(p[:200]) or (len(p) < 200 and INSTEAD_OF.search(p))]
+                   if (CORRECTION.search(p[:200]) or (len(p) < 200 and INSTEAD_OF.search(p)))
+                   and not (t in s["fresh"] and not STILL_OR_AGAIN.search(p[:200]))]
     errs = [(s, *e) for s in sessions for e in s["errors"]]
     tools = sum((s["tools"] for s in sessions), collections.Counter())
     skills = sum((s["skills"] for s in sessions), collections.Counter())
