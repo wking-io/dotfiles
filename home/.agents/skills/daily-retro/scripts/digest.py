@@ -250,6 +250,15 @@ def main() -> None:
     w(f"# Daily retro digest: {label}\n")
     w("## Metrics\n```json\n" + json.dumps(metrics, indent=1) + "\n```\n")
 
+    # Proposals on an unanswered page carry over silently and pile up (11-18 and 11-19 did).
+    rdir = os.path.join(RETRO_HOME, "reports")
+    pages = sorted(f for f in (os.listdir(rdir) if os.path.isdir(rdir) else [])
+                   if re.fullmatch(r"\d{4}-\d\d-\d\d\.json", f) and f[:10] < label[:10])
+    unanswered = [f[:10] for f in pages[-7:] if not os.path.exists(os.path.join(rdir, f[:10] + "-answers.json"))]
+    if unanswered:
+        w("## Unanswered retro pages (carry their proposals; ask once in the reply)\n")
+        w("- " + ", ".join(unanswered) + "\n")
+
     w("## Friction signals\n")
     w("### Correction-like prompts (verify each; heuristic)\n")
     for s, t, p in corrections:
