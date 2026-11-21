@@ -69,7 +69,7 @@ Use **static mode** (`stratus-prod --static`) for before/after captures: it buil
 4. **Capture after, then before** with [`scripts/capture-local.cjs`](scripts/capture-local.cjs) (usage is in its header comment). It seeds the session onto localhost, resolves Burrito Bot by name, crops to the target region, and toggles dark mode client-side so the user's saved Appearance preference never changes. It prints the target's `class` for each capture: check it to confirm which code rendered.
    - **After**: run with the branch as committed.
    - **Before**: write the base version over the file with `git show origin/staging:<fix-file> > <fix-file>`, run `stratus-prod --rebuild <worktree>` (rebuilds in place; the server and session keep running), capture, then `git checkout -- <fix-file>` and `stratus-prod --rebuild <worktree>` again so the server serves the branch. Confirm `git status` is clean for that file. (`git stash` is shared across worktrees; leave it alone.)
-   - Every state the fix touches gets a pair (each message, each error variant), not only the first one.
+   - Every state the fix touches gets a pair (each message, each error variant), not only the first one. For a shared component, that means each variant it renders (formats, sizes, truncation cases) and its hover and focus states (tooltips, popovers), on a demo page if its call sites don't show them all.
 5. **Check.** View every PNG with `read`. Before must show the bug, after must not, and no frame may show a login page, spinner, or real data.
 6. **Upload** each PNG with [`scripts/upload-to-gitlab.sh`](scripts/upload-to-gitlab.sh). It prints the markdown link.
 
