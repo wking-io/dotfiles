@@ -77,6 +77,12 @@ derail the current thread. If `REX_SESSION` is set, load the `spawn-tangent`
 skill and hand it off to a new pi agent in a background Rex tab. Otherwise,
 list it under "Follow-ups" in your final reply.
 
+## Tabs
+
+A rule or skill change reaches running tabs through `/reload`, not a
+message. Message more than 3 tabs only when the user asks for a broadcast;
+when "tell agents …" could mean a rule or a message, write the rule and ask.
+
 ## Dotfiles
 
 `~/.pi/agent/` (AGENTS.md, extensions, prompts, rex-orchestration, settings)
