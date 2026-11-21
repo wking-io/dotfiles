@@ -31,7 +31,8 @@
 # open kept one alive 42 h at 6 GB).
 # --reap also stops strays that outlive their agents (see reap_strays): orphan
 # `node /tmp/...` scripts older than STRATUS_PROD_STRAY_NODE_HOURS (default 2),
-# and debug Chromes (--remote-debugging-port) launched from ~/Developer that are
+# and debug Chromes (--remote-debugging-port; Google Chrome or Playwright's
+# Chrome for Testing) launched from ~/Developer that are
 # older than STRATUS_PROD_STRAY_CHROME_HOURS (default 12) with no CDP client and
 # no pi process in their worktree. A box-shared debug Chrome ran 5 days and was
 # 40% of the day's memory (retro R-20261109-4). Its profile stays on disk.
@@ -41,6 +42,14 @@
 # the proxy logs only where each cookie came from). --auth-report summarizes them.
 # Servers report a normal Chrome User-Agent even to headless agent browsers, so
 # one agent cannot log everyone out (see vite_config_for).
+# Each server locks the installed Chrome's major version into that User-Agent at
+# start and records it in ~/.local/state/stratus-prod/servers/<port>.json, with
+# the env it started with. When Chrome updates, servers started before it send
+# the old User-Agent and end the shared session for all (157 -> 158 on
+# 2026-11-18: 25 expiries in 15 min). --reap, which launchd also runs when
+# Chrome's Info.plist changes, restarts those servers in their Rex tab's session
+# on the same port, mode and env (see restart_after_chrome_update); --status
+# marks them with "!".
 # STRATUS_PROD_BUNDLED=1 keeps Stratus's bundled dev mode (experimental.bundledDev)
 # for debugging bundling itself; prefer --static for chunk-ordering bugs.
 # Unbundled mode differs from `pnpm prod`: Vite serves each source file as is,
@@ -87,6 +96,7 @@ LAST_BROWSER_DIR="$STATE_DIR/last-browser"
 STRAY_NODE_HOURS="${STRATUS_PROD_STRAY_NODE_HOURS:-2}"
 STRAY_CHROME_HOURS="${STRATUS_PROD_STRAY_CHROME_HOURS:-12}"
 AUTH_LOG_DIR="${STRATUS_PROD_AUTH_LOG_DIR:-$STATE_DIR/auth}"
+SERVERS_DIR="$STATE_DIR/servers"
 REX_BUNDLED="$HOME/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex"
 
 mkdir -p "$STATE_DIR"
@@ -312,9 +322,13 @@ make_room() {
 #     and made you sign in again (2026-11-06 10:23).
 # TypeScript for the `matchChromeUserAgent` and `blockProductionLogout` plugins
 # both wrapper configs use.
+installed_chrome_major() {
+  defaults read "/Applications/Google Chrome.app/Contents/Info" CFBundleShortVersionString 2>/dev/null | cut -d. -f1 || true
+}
+
 user_agent_plugin_source() {
   local chrome_major user_agent=""
-  chrome_major=$(defaults read "/Applications/Google Chrome.app/Contents/Info" CFBundleShortVersionString 2>/dev/null | cut -d. -f1 || true)
+  chrome_major=$(installed_chrome_major)
   if [ -n "$chrome_major" ]; then
     user_agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$chrome_major.0.0.0 Safari/537.36"
   fi
@@ -602,6 +616,7 @@ start_one() {
   # through auth_log_filter, which shows every line in the tab and copies the
   # sign-in ones to $AUTH_LOG_DIR.
   mkdir -p "$AUTH_LOG_DIR"
+  record_server "$dir" "$port"
   rex_cli window new -s "$REX_SESSION" "$name" -c "$dir" --keep-open --focus=false --json -- \
     env BROWSER=none DASH_TARGET_URL=https://dash.cloudflare.com \
     NODE_OPTIONS=--max_old_space_size=8192 STRATUS_AUTH_DEBUG=true DASH_MSW="${DASH_MSW:-}" \
@@ -616,11 +631,10 @@ start_one() {
 # Static mode: build in the foreground, then serve the build from a Rex tab and
 # wait until it listens. Same environment and auth log as start_one.
 start_static() {
-  local dir port name node_bin block tries=0
+  local dir port
   dir=$(worktree_root "$1")
   [ -d "$dir/node_modules/.pnpm" ] || die "$dir has no node_modules; run pnpm install there first"
   port=$(port_for "$dir")
-  name="prod:$(basename "$dir")"
 
   ! check_port "$dir" "$port" static || return 0
   [ -n "${REX_SESSION:-}" ] || die "REX_SESSION is not set; run inside Rex"
@@ -629,9 +643,19 @@ start_static() {
   build_static "$dir"
   ! check_port "$dir" "$port" static || return 0
   ensure_room static
+  serve_static "$dir" "$port"
+}
+
+# Serves an already built $STATIC_OUT_DIR from a Rex tab and waits until it listens.
+serve_static() {
+  local dir="$1" port="$2" name node_bin block tries=0
+  name="prod:$(basename "$dir")"
   node_bin=$(command -v node)
+  # Rewrites vite.static.mts with the installed Chrome's User-Agent.
+  static_config_for "$dir"
 
   mkdir -p "$AUTH_LOG_DIR"
+  record_server "$dir" "$port"
   block=$(rex_cli window new -s "$REX_SESSION" "$name" -c "$dir" --keep-open --focus=false --json -- \
     env BROWSER=none DASH_TARGET_URL=https://dash.cloudflare.com \
     STRATUS_AUTH_DEBUG=true MEDIC_SKIP_BUILD_GRAPH=1 \
@@ -665,17 +689,120 @@ rebuild_static() {
   fi
 }
 
+# record_server DIR PORT: what --reap needs to restart the server after a Chrome update.
+record_server() {
+  mkdir -p "$SERVERS_DIR"
+  rm -f "$SERVERS_DIR/$2.skipped"
+  jq -n --arg dir "$1" --arg chrome "$(installed_chrome_major)" \
+    --arg msw "${DASH_MSW:-}" --arg lean "${STRATUS_PROD_LEAN:-}" \
+    --arg bundled "${STRATUS_PROD_BUNDLED:-}" --arg logout "${STRATUS_PROD_ALLOW_LOGOUT:-}" \
+    '{dir: $dir, chrome: $chrome, env: {DASH_MSW: $msw, STRATUS_PROD_LEAN: $lean,
+      STRATUS_PROD_BUNDLED: $bundled, STRATUS_PROD_ALLOW_LOGOUT: $logout}}' >"$SERVERS_DIR/$2.json"
+}
+
+# The Chrome major a running server sends in its User-Agent; empty for servers
+# not started by stratus-prod (plain `pnpm prod` keeps the browser's own).
+locked_chrome_major() {
+  local port="$1" pid="$2" dir="$3" cmd
+  cmd=$(ps -o command= -p "$pid" 2>/dev/null || true)
+  [[ "$cmd" =~ \.vite-cache/stratus-prod/vite\.[a-z]+\.mts ]] || return 0
+  if [ "$(jq -r .dir "$SERVERS_DIR/$port.json" 2>/dev/null || true)" = "$dir" ]; then
+    jq -r .chrome "$SERVERS_DIR/$port.json"
+  else
+    # Started before servers were recorded: read the wrapper config it runs.
+    sed -nE 's/.*Chrome\/([0-9]+)\.0\.0\.0.*/\1/p' "$dir/src/apps/dash/${BASH_REMATCH[0]}" 2>/dev/null | sed -n 1p || true
+  fi
+}
+
+rex_session_with_tab() {
+  local session
+  for session in $({ rex_cli --autostart=false ls --json 2>/dev/null || echo '{"sessions":[]}'; } | jq -r '.sessions[].session_id'); do
+    if { rex_cli window ls -s "$session" --json 2>/dev/null || echo '{"windows":[]}'; } |
+      jq -e --arg n "$1" 'any(.windows[]; .label == $n)' >/dev/null; then
+      echo "$session"
+      return 0
+    fi
+  done
+}
+
+# Restarts every server whose User-Agent names an older Chrome than the one
+# installed, in the Rex session that holds its tab, on the same port and mode,
+# with the env it was recorded with. A server that cannot be restarted that way
+# (no Rex tab, or a port other than its assigned one) keeps running and is
+# logged once per Chrome version.
+restart_after_chrome_update() {
+  local current port pid dir locked mode name assigned session why record skipped note
+  current=$(installed_chrome_major)
+  [ -n "$current" ] || return 0
+  # fd 3: rex and jq in the loop must not read the server list.
+  while read -r port pid dir <&3; do
+    locked=$(locked_chrome_major "$port" "$pid" "$dir")
+    [ -n "$locked" ] && [ "$locked" != "$current" ] || continue
+    mode=$(server_mode "$pid")
+    name="prod:$(basename "$dir")"
+    assigned=$(jq -r --arg d "$dir" '.[$d] // empty' "$PORTS_FILE")
+    session=$(rex_session_with_tab "$name")
+    why=
+    if [ "$assigned" != "$port" ]; then
+      why="port $port is not its assigned port (${assigned:-none})"
+    elif [ -z "$session" ]; then
+      why="no Rex tab named $name to restart it in"
+    fi
+    if [ -n "$why" ]; then
+      skipped="Chrome $locked -> $current: $why"
+      if [ "$(cat "$SERVERS_DIR/$port.skipped" 2>/dev/null || true)" != "$skipped" ]; then
+        mkdir -p "$SERVERS_DIR" && echo "$skipped" >"$SERVERS_DIR/$port.skipped"
+        echo "$(date '+%F %T') cannot restart $name ($mode, port $port) for $skipped; restart it by hand" | tee -a "$REAP_LOG"
+      fi
+      continue
+    fi
+    record="$SERVERS_DIR/$port.json"
+    [ "$(jq -r .dir "$record" 2>/dev/null || true)" = "$dir" ] || record=/dev/null
+    # A subshell, so a start that dies does not end --reap.
+    if (
+      env_of() { jq -r --arg k "$1" '.env[$k] // empty' "$record" 2>/dev/null || true; }
+      REX_SESSION=$session DASH_MSW=$(env_of DASH_MSW) STRATUS_PROD_LEAN=$(env_of STRATUS_PROD_LEAN)
+      STRATUS_PROD_BUNDLED=$(env_of STRATUS_PROD_BUNDLED) STRATUS_PROD_ALLOW_LOGOUT=$(env_of STRATUS_PROD_ALLOW_LOGOUT)
+      export REX_SESSION DASH_MSW STRATUS_PROD_LEAN STRATUS_PROD_BUNDLED STRATUS_PROD_ALLOW_LOGOUT
+      stop_server "$port" "$pid" "$dir"
+      tries=0
+      while [ -n "$(listener_pid "$port")" ]; do
+        tries=$((tries + 1))
+        [ $tries -le 30 ] || die "port $port still taken 30 s after stopping $name"
+        sleep 1
+      done
+      case "$mode" in
+        static) serve_static "$dir" "$port" ;;
+        review) start_one "$dir" review ;;
+        *) start_one "$dir" ;;
+      esac
+    ) </dev/null; then
+      why="restarted"
+    else
+      why="failed to restart (see reap-launch.log)"
+    fi
+    note=
+    [ "$record" != /dev/null ] || note=" (started before servers were recorded: DASH_MSW and STRATUS_PROD_* not kept)"
+    echo "$(date '+%F %T') $why $name ($mode, port $port): it sent Chrome $locked, Chrome $current is installed$note" | tee -a "$REAP_LOG"
+  done 3< <(dev_servers)
+}
+
 print_status() {
-  local port pid dir
-  local mb
-  printf '%-6s %-7s %-8s %-9s %-4s %-6s %s\n' PORT MODE MEMORY BROWSERS PI AGE WORKTREE
-  dev_servers | while read -r port pid dir; do
+  local port pid dir mb chrome current stale=""
+  current=$(installed_chrome_major)
+  printf '%-6s %-7s %-8s %-9s %-4s %-6s %-7s %s\n' PORT MODE MEMORY BROWSERS PI AGE CHROME WORKTREE
+  while read -r port pid dir; do
     mb=$(memory_mb "$pid")
     # Static servers stay well under 1 GB; show them in MB.
     if [ "$mb" -ge 1024 ]; then mb="$((mb / 1024))G"; else mb="${mb}M"; fi
-    printf '%-6s %-7s %-8s %-9s %-4s %-6s %s\n' "$port" "$(server_mode "$pid")" "$mb" \
-      "$(browser_connections "$port" "$pid")" "$(pi_sessions_in "$dir")" "$(age_minutes "$pid")m" "$(basename "$dir")"
-  done
+    chrome=$(locked_chrome_major "$port" "$pid" "$dir")
+    if [ -n "$chrome" ] && [ -n "$current" ] && [ "$chrome" != "$current" ]; then chrome="$chrome!" stale=1; fi
+    printf '%-6s %-7s %-8s %-9s %-4s %-6s %-7s %s\n' "$port" "$(server_mode "$pid")" "$mb" \
+      "$(browser_connections "$port" "$pid")" "$(pi_sessions_in "$dir")" "$(age_minutes "$pid")m" "${chrome:--}" "$(basename "$dir")"
+  done < <(dev_servers)
+  if [ -n "$stale" ]; then
+    echo "! sends an older Chrome than the installed $current and can end the shared session; the next --reap restarts it"
+  fi
 }
 
 reap_strays() {
@@ -690,7 +817,8 @@ reap_strays() {
     done
   # grep exits 1 when no debug Chrome runs; under pipefail that ended --reap before the
   # server checks, and a 19 GB review server ran two days (retro R-20261119-1).
-  { ps -axo pid=,command= | grep -E '^ *[0-9]+ /Applications/Google Chrome.app/Contents/MacOS/Google Chrome .*--remote-debugging-port=[0-9]+' || true; } |
+  # Agent browsers run Playwright's Chrome for Testing (CHROME_BIN, retro R-20261118-3).
+  { ps -axo pid=,command= | grep -E '^ *[0-9]+ (/Applications/Google Chrome\.app/Contents/MacOS/Google Chrome|/[^ ]*/ms-playwright/chromium-[0-9]+/chrome-mac-arm64/Google Chrome for Testing\.app/Contents/MacOS/Google Chrome for Testing) .*--remote-debugging-port=[0-9]+' || true; } |
     while read -r pid cmd; do
       port=$(sed -E 's/.*--remote-debugging-port=([0-9]+).*/\1/' <<<"$cmd")
       age=$(age_minutes "$pid")
@@ -733,6 +861,7 @@ reap() {
       echo "$(date '+%F %T') stopped prod:$(basename "$dir") ($mode, port $port): $reason" | tee -a "$REAP_LOG"
     fi
   done
+  restart_after_chrome_update
 }
 
 case "${1:-}" in
