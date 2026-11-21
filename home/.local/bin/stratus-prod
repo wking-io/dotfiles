@@ -688,7 +688,9 @@ reap_strays() {
       kill -TERM "$pid" 2>/dev/null &&
         echo "$(date '+%F %T') stopped orphan pid $pid (up ${age}m): ${cmd:0:120}" | tee -a "$REAP_LOG"
     done
-  ps -axo pid=,command= | grep -E '^ *[0-9]+ /Applications/Google Chrome.app/Contents/MacOS/Google Chrome .*--remote-debugging-port=[0-9]+' |
+  # grep exits 1 when no debug Chrome runs; under pipefail that ended --reap before the
+  # server checks, and a 19 GB review server ran two days (retro R-20261119-1).
+  { ps -axo pid=,command= | grep -E '^ *[0-9]+ /Applications/Google Chrome.app/Contents/MacOS/Google Chrome .*--remote-debugging-port=[0-9]+' || true; } |
     while read -r pid cmd; do
       port=$(sed -E 's/.*--remote-debugging-port=([0-9]+).*/\1/' <<<"$cmd")
       age=$(age_minutes "$pid")
@@ -745,7 +747,11 @@ case "${1:-}" in
     done
     ;;
   --status) print_status ;;
-  --reap) reap ;;
+  --reap)
+    # launchd runs this every 10 min with output in reap-launch.log; log aborts where they're seen.
+    set -E
+    trap 'rc=$?; echo "$(date "+%F %T") reap failed (exit $rc) at line $LINENO: $BASH_COMMAND" >>"$REAP_LOG"' ERR
+    reap ;;
   --auth-report) auth_report "${2:-}" ;;
   --port) port_for "$(worktree_root "${2:-.}")" ;;
   --url) echo "https://localhost:$(port_for "$(worktree_root "${2:-.}")")" ;;
