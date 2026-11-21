@@ -134,10 +134,11 @@ before editing a skill or AGENTS.md.
    Then bring running pi tabs up to date: pi processes keep the skills and
    extensions they started with, so a fix lands only after `/reload`. For
    each block in `rex window ls -s "$REX_SESSION" --json`, capture it
-   (`rex capture -b <block> --trim | tail -8`). It is an _idle pi pane_ when
+   (`rex capture -b <block> --trim`). It is an _idle pi pane_ when
    the footer shows a pi status line (`…/400k (auto)`), no spinner line
    (braille `⠋⠙⠹…`) sits above the editor, and the editor line between the
-   two rules is empty. Send idle panes `rex send -b <block> $'/reload\r'`
+   last two rules is empty. The pinned-URLs widget can push the editor 10+
+   lines above the bottom, so find the rules rather than taking the last few lines. Send idle panes `rex send -b <block> $'/reload\r'`
    and confirm "Reloaded … extensions, skills" in a fresh capture; list busy
    panes in the report so the user can reload them later. Done when every
    proposal has a final status in `backlog.md` and every idle pi pane has
