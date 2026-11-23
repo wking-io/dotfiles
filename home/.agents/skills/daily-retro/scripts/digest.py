@@ -51,7 +51,10 @@ CORRECTION = re.compile(
     r"how sure are you|do you have proof|did you (actually|find a real)|is it working|"
     # 2026-11-18 misses: "This still isn't working. why? Fix it", "Why wont this work?",
     # "I am going to lose it", "Wait the whole point of middle truncate is …".
-    r"still \S{0,8} ?working|why won'?t (this|it)|going to lose it|the whole point)\b",
+    r"still \S{0,8} ?working|why won'?t (this|it)|going to lose it|the whole point|"
+    # 2026-11-23 misses: "I want cancel not close", "Don't manually change stratus nav run the command",
+    # "I don't think we use a secondary 3 dots button anywhere".
+    r"i want [\w ]{1,30}\bnot\b|don'?t (do it |change it |edit it )?manually|i don'?t think (we|you|that|this|it)\b)\b",
     re.I,
 )
 # A fresh-topic prompt is still a correction when it points back at earlier work.
@@ -254,7 +257,20 @@ def main() -> None:
     rdir = os.path.join(RETRO_HOME, "reports")
     pages = sorted(f for f in (os.listdir(rdir) if os.path.isdir(rdir) else [])
                    if re.fullmatch(r"\d{4}-\d\d-\d\d\.json", f) and f[:10] < label[:10])
-    unanswered = [f[:10] for f in pages[-7:] if not os.path.exists(os.path.join(rdir, f[:10] + "-answers.json"))]
+    # A page also counts as answered once none of its backlog ids is still proposed
+    # (the 11-18 and 11-20 pages were decided in chat on 11-21, with no answers file).
+    try:
+        backlog = open(os.path.join(RETRO_HOME, "backlog.md")).read()
+    except OSError:
+        backlog = ""
+    status = dict(re.findall(r"^## (R-\d{8}-\d+):.*\n- status: (\w+)", backlog, re.M))
+
+    def still_open(page):
+        ids = re.findall(r'"id":\s*"(R-\d{8}-\d+)"', open(os.path.join(rdir, page)).read())
+        return not ids or any(status.get(i, "proposed") == "proposed" for i in ids)
+
+    unanswered = [f[:10] for f in pages[-7:]
+                  if not os.path.exists(os.path.join(rdir, f[:10] + "-answers.json")) and still_open(f)]
     if unanswered:
         w("## Unanswered retro pages (carry their proposals; ask once in the reply)\n")
         w("- " + ", ".join(unanswered) + "\n")
