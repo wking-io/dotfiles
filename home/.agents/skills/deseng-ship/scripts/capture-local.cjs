@@ -6,9 +6,8 @@
  * dash-browser-verify uses. Optionally drives the page first (click, fill,
  * submit) and captures the same steps on a second "before" server.
  *
- * Run from a Stratus worktree root, so Playwright resolves:
- *   export NODE_PATH=$(ls -d node_modules/.pnpm/playwright@*\/node_modules | head -1)
- *   CAP=~/.agents/skills/deseng-ship/scripts/capture-local.cjs
+ * Run from inside a Stratus worktree: Playwright comes from its node_modules
+ * (or NODE_PATH). CAP=~/.agents/skills/deseng-ship/scripts/capture-local.cjs
  *
  * 1. One element, light and dark:
  *   ROUTE='workers/services/view/<worker>/production/settings' \
@@ -71,7 +70,18 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { chromium, request } = require('playwright');
+const { chromium, request } = loadPlaywright();
+
+// Playwright from NODE_PATH, else from the Stratus worktree this runs in (pnpm keeps it under .pnpm).
+function loadPlaywright() {
+  try { return require('playwright'); } catch {}
+  for (let dir = process.cwd(); dir !== path.dirname(dir); dir = path.dirname(dir)) {
+    const pnpm = path.join(dir, 'node_modules/.pnpm');
+    const hit = fs.existsSync(pnpm) && fs.readdirSync(pnpm).find(d => /^playwright@\d/.test(d));
+    if (hit) return require(path.join(pnpm, hit, 'node_modules/playwright'));
+  }
+  throw new Error('Playwright not found: run from a Stratus worktree with node_modules, or set NODE_PATH.');
+}
 
 const SESSION_COOKIES = ['vses2', 'edgesessions_enabled', 'CF_AppSession', '__cf_logged_in', 'curr-account'];
 const DIALOG = '[role="dialog"]:visible, [role="alertdialog"]:visible';
