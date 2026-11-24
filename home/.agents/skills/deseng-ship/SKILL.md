@@ -66,14 +66,25 @@ Use **static mode** (`stratus-prod --static`) for before/after captures: it buil
 2. **Attach the browser.** Use the repo's `dash-browser-verify` skill with `SEED_ORIGIN=https://dash.cloudflare.com` and `DASH_BASE=$DASH_BASE`. It needs the debug Chrome on port 9222 (`.agents/skills/dash-browser-verify/scripts/launch-chrome.sh https://dash.cloudflare.com`). The user logs in by SSO once in that window. Ask them to, then confirm with `curl -s http://127.0.0.1:9222/json/version`.
 3. **Pick test data in Burrito Bot.** Do all testing in the **Burrito Bot** account. The login is `Administrator Read Only` there, so creating resources fails with `403`: choose an existing resource whose visible values are clearly test data (for example, Worker `test-metrics-export-140826-worker-a` with `E2E_VERSION = v1`). Inspect values through the API before choosing, and crop to the changed region so unrelated names stay out of frame. Never capture account IDs, customer data, or real emails. If no suitable resource exists, add in-app MSW handlers (dash-browser-verify Tier 2) and keep them out of the commit.
    - States Burrito Bot can't reach (error branches, missing permissions, empty or feature-off pages) get MSW handlers by default: mock the API response that produces the state and capture it without asking. A hard-to-reach state is a reason to mock, never a reason to drop screenshots or fall back to test-only proof for a UI change.
-4. **Capture after, then before** with [`scripts/capture-local.cjs`](scripts/capture-local.cjs) (usage is in its header comment). It seeds the session onto localhost, resolves Burrito Bot by name, crops to the target region, and toggles dark mode client-side so the user's saved Appearance preference never changes. It prints the target's `class` for each capture: check it to confirm which code rendered.
+4. **Capture after, then before** with [`scripts/capture-local.cjs`](scripts/capture-local.cjs) (usage and step syntax are in its header comment). Use it instead of writing your own Playwright or CDP script: it seeds the session onto localhost, sets the theme before the app boots without changing the saved Appearance, crops, always closes its page, and waits for a slot when 3 runs already share :9222. A failed run saves `<shot>-FAIL.png` and exits within about a minute.
+   - **Forms, dialogs, and any state behind clicks**: list the actions and `shot`s in `STEPS` and pass the before server as `BEFORE_BASE`. Run it from the worktree (Playwright comes from its `node_modules`). One run writes `<label>-before-<shot>-<mode>.png` and `<label>-after-<shot>-<mode>.png`:
+
+     ```sh
+     ROUTE='settings/notifications/silences/create' MODES=light BEFORE_BASE=https://localhost:7544 \
+     STEPS='[{"click":{"role":"button","name":"1h"}},{"shot":"filled","clip":"form"},
+            {"click":{"role":"button","name":"Save"},"force":true},{"shot":"error","clip":"form"}]' \
+     node ~/.agents/skills/deseng-ship/scripts/capture-local.cjs silence "$OUT"
+     ```
+
+     The before server is another worktree's static server on `staging` (the form sweep shares one; see its `SCREENSHOTS.md`), or this worktree rebuilt at base as below.
+   - **One element**: `TARGET` (plus `CLIP_TO`, `HEADER`) without `STEPS`; it prints the target's `class` per capture, so you can confirm which code rendered.
    - **After**: run with the branch as committed.
-   - **Before**: write the base version over the file with `git show origin/staging:<fix-file> > <fix-file>`, run `stratus-prod --rebuild <worktree>` (rebuilds in place; the server and session keep running), capture, then `git checkout -- <fix-file>` and `stratus-prod --rebuild <worktree>` again so the server serves the branch. Confirm `git status` is clean for that file. (`git stash` is shared across worktrees; leave it alone.)
+   - **Before** without a second server: write the base version over the file with `git show origin/staging:<fix-file> > <fix-file>`, run `stratus-prod --rebuild <worktree>` (rebuilds in place; the server and session keep running), capture, then `git checkout -- <fix-file>` and `stratus-prod --rebuild <worktree>` again so the server serves the branch. Confirm `git status` is clean for that file. (`git stash` is shared across worktrees; leave it alone.)
    - Every state the fix touches gets a pair (each message, each error variant), not only the first one. For a shared component, that means each variant it renders (formats, sizes, truncation cases) and its hover and focus states (tooltips, popovers), on a demo page if its call sites don't show them all.
 5. **Check.** View every PNG with `read`. Before must show the bug, after must not, and no frame may show a login page, spinner, or real data.
 6. **Upload** each PNG with [`scripts/upload-to-gitlab.sh`](scripts/upload-to-gitlab.sh). It prints the markdown link.
 
-Done when uploaded before/after links exist for each touched state, in dark and light, each captured from this worktree's `$DASH_BASE` and visually checked.
+Done when uploaded before/after links exist for each touched state, in dark and light, each after captured from this worktree's `$DASH_BASE`, and visually checked.
 
 ### No UI: reproducible proof
 
