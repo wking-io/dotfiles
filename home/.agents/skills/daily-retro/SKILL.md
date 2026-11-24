@@ -100,8 +100,8 @@ before editing a skill or AGENTS.md.
    backlog format.
    The backlog holds process changes only (prompts, skills, tools, rules).
    Work state (an MR to land, a branch to rebase, a ticket to close, a
-   project decision) belongs to bento: list it under the report's `## Work
-   for bento` heading, where the 16:30 `bento-wrap` picks it up.
+   project decision) doesn't go in the backlog: list it under the report's
+   `## Work state` heading for the user.
 
 6. **Report.** Write `reports/YYYY-MM-DD.md`: metrics vs the 7-day trend,
    verification results, ranked proposals, design blog candidates (lens 8),
