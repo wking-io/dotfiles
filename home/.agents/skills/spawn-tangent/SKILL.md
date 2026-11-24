@@ -76,8 +76,13 @@ When unsure if the user wants it, ask once in your reply instead of spawning.
    slug=fix-flaky-billing-test
    brief="${TMPDIR:-/tmp}/pi-tangent-$slug.md"
    rex window new -s "$REX_SESSION" "↳ $slug" -c "$PWD" --focus=false --keep-open --json -- \
+     env PI_PARENT_SESSION="$PI_SESSION_ID" PI_WORKER_NAME="$slug" \
      pi --name "$slug" @"$brief" "Read the attached tangent brief and carry it out."
    ```
+
+   Passing `PI_PARENT_SESSION` and `PI_WORKER_NAME` (when `PI_SESSION_ID` is
+   set) wakes the parent session when the tangent stops; omit `env ...` if
+   `PI_SESSION_ID` is unset.
 
    To pin the same model as the parent, add `--model "$PI_PROVIDER/$PI_MODEL"`.
 
