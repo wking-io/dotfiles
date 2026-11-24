@@ -81,7 +81,9 @@ def run(args: list[str], cwd: Path | None = None, timeout: int = 120) -> subproc
 
 
 def git(repo: Path, *args: str, timeout: int = 120) -> subprocess.CompletedProcess[str]:
-    return run(["git", "-C", str(repo), *args], timeout=timeout)
+    # --no-optional-locks: a plain `git status` rewrites the index, which made every
+    # worktree look touched by git in the last IDLE_HOURS (the sweep's own run).
+    return run(["git", "--no-optional-locks", "-C", str(repo), *args], timeout=timeout)
 
 
 @dataclass
@@ -390,6 +392,7 @@ def sweep_repo(repo: Path, args: argparse.Namespace, cwds: list[str] | None, ses
         if (wt.path / ".eir").exists():
             outcome.reason = "holds Eir run state (.eir)"
             continue
+        git_activity = last_git_activity(wt.path)  # before any git command runs in it
         status = git(wt.path, "status", "--porcelain").stdout.strip()
         if status:
             outcome.reason = f"{len(status.splitlines())} uncommitted or untracked file(s)"
@@ -405,7 +408,7 @@ def sweep_repo(repo: Path, args: argparse.Namespace, cwds: list[str] | None, ses
         if any(cwd == str(wt.path) or cwd.startswith(prefix) for cwd in cwds):
             outcome.reason = f"{why}, but a process is running in it"
             continue
-        if last_git_activity(wt.path) > cutoff:
+        if git_activity > cutoff:
             outcome.reason = f"{why}, but git touched it in the last {args.idle_hours}h"
             continue
         if mentioned_in_recent_sessions(wt.path, sessions):
