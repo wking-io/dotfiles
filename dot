@@ -439,6 +439,11 @@ __install_packages() {
         __print_success "Successfully installed $installed_count packages"
     fi
 
+    # Agents crop and tile screenshots with PIL in /usr/bin/python3 before trying magick.
+    if [[ -x /usr/bin/python3 ]] && ! /usr/bin/python3 -c 'import PIL' 2>/dev/null; then
+        /usr/bin/python3 -m pip install --user --quiet Pillow || __print_warning "Failed to install Pillow for /usr/bin/python3"
+    fi
+
     if [[ -f "${PACKAGES_DIR}/bundle.work" ]] && __confirm "Install work-specific packages?" "n"; then
         if ! __validate_work_brewfile "${PACKAGES_DIR}/bundle.work"; then
             if [[ ${#failed_packages[@]} -gt 0 ]]; then
