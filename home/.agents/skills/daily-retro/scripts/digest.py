@@ -54,7 +54,9 @@ CORRECTION = re.compile(
     r"still \S{0,8} ?working|why won'?t (this|it)|going to lose it|the whole point|"
     # 2026-11-23 misses: "I want cancel not close", "Don't manually change stratus nav run the command",
     # "I don't think we use a secondary 3 dots button anywhere".
-    r"i want [\w ]{1,30}\bnot\b|don'?t (do it |change it |edit it )?manually|i don'?t think (we|you|that|this|it)\b)\b",
+    r"i want [\w ]{1,30}\bnot\b|don'?t (do it |change it |edit it )?manually|i don'?t think (we|you|that|this|it)\b|"
+    # 2026-11-24 misses: "...they still aren't", "Give me the link is what I mean".
+    r"still (aren'?t|isn'?t|doesn'?t|haven'?t|hasn'?t)|is what i mean)\b",
     re.I,
 )
 # A fresh-topic prompt is still a correction when it points back at earlier work.
@@ -71,7 +73,7 @@ SYNTHETIC = re.compile(
     r"New change from the user|User decision:|Unblock notes from the parent|"  # orchestrator steers
     r"From the user[ ,:(]|Correction from the user:|Parent check-in on|Parent orchestrator:|From hq:|"  # relays
     r"(Update|Heads-up|FYI|Decision|Additional requirements) from |New task: read /|Wait for my next message|"  # parent-tab steers
-    r"Parent( update| follow-up)?:|Parent, queued|New task from the parent|Queued for after|Task \(|"
+    r"Parent( update| follow-up)?:|Parent, queued|Parent (rule|here)\b|New task from the parent|Queued for after|Task \(|"
     r"(Follow-up|New request) from the user|When your current step is done, read|The user decided\b|Phase [A-Z]: |"
     r"Your last request failed because|The user submitted the decision page|"  # fallback resumes, decision-page inbox
     r"(New )?[Ss]tanding rule from |Worker \S+ stopped|"  # relayed rules, worker wake-ups
