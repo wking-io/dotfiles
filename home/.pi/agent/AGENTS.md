@@ -49,9 +49,11 @@ The user reviews for these; meet them on the first pass:
 - **Libraries trust callers**: shared components skip guards against caller
   mistakes (duplicate warnings, defensive `console.warn`).
 - **Coupling**: frontend code relies on documented API shapes only.
-- **MR text**: write it plainly on the first pass, as `/bro` would: short
-  sentences, everyday words, what changed and why, no internal jargon. When
-  scope changes, rewrite the description for the final scope.
+- **MR text, reports and review docs**: write them plainly on the first pass,
+  as `/bro` would: short sentences, everyday words, what changed and why, no
+  internal jargon. In a report, each issue says what a user would see, how
+  likely it is, and what the user has to decide. When scope changes, rewrite
+  the description for the final scope.
 
 ## Migrations (Kumo package migrations and similar sweeps)
 
