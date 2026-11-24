@@ -58,6 +58,8 @@ When unsure if the user wants it, ask once in your reply instead of spawning.
      `worktrees` skill if the repo uses a `.bare` layout; otherwise
      `git worktree add ../<repo>-<slug> -b <branch>`).
    - Do not commit, push, or open MRs unless the user asks in this tab.
+   - An MR with a visible Stratus change gets before/after screenshots
+     (`deseng-ship` phase 4), even when a test also proves the fix.
    - Stop and summarize if the scope grows beyond the goal.
 
    ## Suggested skills

@@ -15,6 +15,8 @@ Rules:
 - Don't close worker tabs, push, deploy, or post anywhere without the user's OK.
 - When asked for status, give one line per worker: done / busy / waiting on the user (and the question it's waiting on).
 - When a worker's output ends in decisions for the user (an audit, options, a cleanup), its task says to publish them as a decision page (`decision-page` skill) with screenshots on the options, not only an md file.
+- A review split across several workers ends in one HTML report for the user: issues ranked, how likely users hit each, and what the user decides, in plain `/bro` words.
+- A worker that opens or updates a Stratus MR with a visible change follows `deseng-ship` phase 4 (before/after screenshots), even when a test also proves the fix. Its task says so.
 - When a worker finishes, give the user its result in a line or two the next time you reply, not only a file path. Collect decisions the workers need from the user the same way (see AGENTS.md "Decisions and results").
 - Before any worker rebases, resets or force-pushes a branch, tell every other worker on that worktree to commit (or park on a branch) and wait; tell them when the new head is ready.
 - The top-level orchestrator lives in the Rex session `hq`. Work that belongs to another project goes there, not into your workers.
