@@ -67,6 +67,15 @@ The user reviews for these; meet them on the first pass:
   branches that one integration tab combines into the single MR branch; they
   do not open their own MRs.
 
+## Tool use
+
+- **Batch independent calls**: emit independent `read`, `rg`, and read-only
+  checks in a single turn (or `codemode` with `Promise.allSettled`) instead of
+  serializing one tool call per turn.
+- **Fast search and reads**: prefer `rg` over `grep` (never `grep -r` in
+  `~/Developer/work`), and use the `read` tool instead of `cat` or `sed` to
+  read files.
+
 ## Cloudflare
 
 When interacting with Cloudflare, use the cf CLI unless the project has a Wrangler configuration file.
