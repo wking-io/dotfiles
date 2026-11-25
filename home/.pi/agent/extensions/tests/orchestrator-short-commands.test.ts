@@ -26,5 +26,17 @@ test("allows short and bounded commands", () => {
 test("recognizes orchestrator sessions", () => {
 	assert.equal(isOrchestratorSession("logpush orchestrator", ""), true);
 	assert.equal(isOrchestratorSession(undefined, "Read ~/.pi/agent/rex-orchestration/orchestrator-brief.md and follow it."), true);
+	assert.equal(
+		isOrchestratorSession(undefined, '<file name="/Users/wking/.pi/agent/rex-orchestration/orchestrator-brief.md">\n# Orchestrator brief'),
+		true,
+	);
 	assert.equal(isOrchestratorSession("box-codemod", "Spawned from: the parent orchestrator tab"), false);
+	// Tangent worker whose brief mentions orchestrator-brief.md must not be misclassified (retro R-20261124-9).
+	assert.equal(
+		isOrchestratorSession(
+			"capture-steps",
+			'<file name="/tmp/pi-tangent-capture-steps.md">\nUpdate ~/.pi/agent/rex-orchestration/orchestrator-brief.md to point at capture-local.cjs.',
+		),
+		false,
+	);
 });

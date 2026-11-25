@@ -24,8 +24,6 @@ const REASON =
 	"Do not wait for workers in a loop. End your turn and check them when the user asks, " +
 	"or run one `sleep 60` and then check.";
 
-const ORCHESTRATOR_BRIEF = "rex-orchestration/orchestrator-brief.md";
-
 function sleepSeconds(text: string): number {
 	let total = 0;
 	for (const match of text.matchAll(/\bsleep\s+(\d+(?:\.\d+)?)([smh]?)\b/g)) {
@@ -65,8 +63,11 @@ function firstUserText(entries: ReadonlyArray<{ type: string; message?: { role?:
 	return "";
 }
 
+const ORCHESTRATOR_BRIEF_START_RE =
+	/^\s*(?:<file\s+name="[^"]*rex-orchestration\/orchestrator-brief\.md"|read\s+\S*rex-orchestration\/orchestrator-brief\.md|#\s*Orchestrator brief\b)/i;
+
 export function isOrchestratorSession(name: string | undefined, firstPrompt: string): boolean {
-	return /\borchestrator\s*$/i.test(name ?? "") || firstPrompt.includes(ORCHESTRATOR_BRIEF);
+	return /\borchestrator\s*$/i.test(name ?? "") || ORCHESTRATOR_BRIEF_START_RE.test(firstPrompt);
 }
 
 export default function (pi: ExtensionAPI) {
