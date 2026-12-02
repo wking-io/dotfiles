@@ -33,6 +33,7 @@ Limits that shape every call:
 - **Array and nested fields**: `-f 'reviewer_ids[]=1'` and `-f 'position[position_type]=text'` are rejected ("a field name containing a bracket is not supported"). Send JSON instead: `-F 'reviewer_ids=[4529,18212]'`, or write the body to a file and pass `--input body.json -H 'Content-Type: application/json'`.
 - **Uploads**: `glab api -F file=@x.png` is not multipart. Use `deseng-ship`'s `scripts/upload-to-gitlab.sh`.
 - **Errors aren't JSON**: a 404 prints `glab: 404 … Not Found` and parsing it raises a traceback. Pipe to `jq` (clear error, non-zero exit) or check the exit code before parsing.
+- **Expired token (`401` / `invalid_token`)**: do not retry `glab` — switch immediately to `cf-portal` GitLab MCP tools for the rest of the task and tell the user to run `glab auth login --hostname gitlab.cfdata.org`.
 
 ## macOS shell
 

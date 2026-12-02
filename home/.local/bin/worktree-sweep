@@ -166,7 +166,24 @@ class ReviewState:
     closed_refs: list[str] = field(default_factory=list)
 
 
+_GITLAB_AUTH_OK: bool | None = None
+
+
+def gitlab_auth_ok() -> bool:
+    """Check glab auth for gitlab.cfdata.org once per run so expired tokens fail fast."""
+    global _GITLAB_AUTH_OK
+    if _GITLAB_AUTH_OK is None:
+        if not shutil.which("glab"):
+            _GITLAB_AUTH_OK = False
+        else:
+            result = run(["glab", "api", "--hostname", "gitlab.cfdata.org", "user"], timeout=30)
+            _GITLAB_AUTH_OK = result.returncode == 0
+    return _GITLAB_AUTH_OK
+
+
 def gitlab_review_state(project: str, branch: str) -> ReviewState:
+    if not gitlab_auth_ok():
+        return ReviewState(known=False)
     path = f"projects/{urllib.parse.quote(project, safe='')}/merge_requests?" + urllib.parse.urlencode(
         {"source_branch": branch, "state": "all", "per_page": 20}
     )
@@ -561,6 +578,13 @@ def write_report(outcomes: list[Outcome], args: argparse.Namespace, freed_gb: fl
         f"{verb} {len(removed)} worktree(s); kept {len(kept)}. Free disk: {free_gb():.0f} GB"
         + (f" ({freed_gb:+.1f} GB)" if not args.dry_run else "")
         + ".",
+    ]
+    if _GITLAB_AUTH_OK is False:
+        lines += [
+            "",
+            "> **Warning:** `glab` auth for `gitlab.cfdata.org` failed (token expired or missing) — GitLab MR lookups were skipped. Run `glab auth login --hostname gitlab.cfdata.org`.",
+        ]
+    lines += [
         "",
         f"## {verb}",
         "",
