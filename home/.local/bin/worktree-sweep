@@ -221,21 +221,71 @@ def process_cwds() -> list[str] | None:
     return cwds or None
 
 
-def recent_session_texts(idle_hours: int) -> list[Path]:
+def _session_active_text(session: Path) -> str | None:
+    """Return searchable text from a pi session's cwd, user prompts, and toolCall args.
+
+    Skips `toolResult` stdout (so `git worktree list` or reading sweep reports never pins
+    unrelated worktrees) and skips `daily-retro` sessions altogether.
+    """
+    parts: list[str] = []
+    try:
+        with session.open("r", encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                try:
+                    entry = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if entry.get("type") == "session" and entry.get("cwd"):
+                    parts.append(str(entry["cwd"]))
+                    continue
+                if entry.get("type") != "message":
+                    continue
+                msg = entry.get("message") or {}
+                role = msg.get("role")
+                content = msg.get("content")
+                if role == "user":
+                    text = (
+                        content
+                        if isinstance(content, str)
+                        else "\n".join(
+                            c.get("text", "")
+                            for c in (content or [])
+                            if isinstance(c, dict) and c.get("type") == "text"
+                        )
+                    )
+                    if '<skill name="daily-retro"' in text:
+                        return None
+                    if text:
+                        parts.append(text)
+                elif role == "assistant" and isinstance(content, list):
+                    for block in content:
+                        if isinstance(block, dict) and block.get("type") == "toolCall":
+                            args = block.get("arguments")
+                            if args:
+                                parts.append(json.dumps(args, ensure_ascii=False))
+    except OSError:
+        return None
+    return "\n".join(parts)
+
+
+def recent_session_texts(idle_hours: int) -> list[str]:
     cutoff = time.time() - idle_hours * 3600
-    return [p for p in SESSIONS_DIR.glob("*/*.jsonl") if p.stat().st_mtime >= cutoff]
-
-
-def mentioned_in_recent_sessions(path: Path, sessions: list[Path]) -> bool:
-    needle = str(path).encode()
-    for session in sessions:
+    texts: list[str] = []
+    for p in SESSIONS_DIR.glob("*/*.jsonl"):
         try:
-            with session.open("rb") as handle:
-                if needle in handle.read():
-                    return True
+            if p.stat().st_mtime < cutoff:
+                continue
         except OSError:
             continue
-    return False
+        text = _session_active_text(p)
+        if text:
+            texts.append(text)
+    return texts
+
+
+def mentioned_in_recent_sessions(path: Path, sessions: list[str]) -> bool:
+    needle = str(path)
+    return any(needle in text for text in sessions)
 
 
 def last_git_activity(worktree: Path) -> float:
