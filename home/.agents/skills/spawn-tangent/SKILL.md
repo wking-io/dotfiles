@@ -46,7 +46,7 @@ When unsure if the user wants it, ask once in your reply instead of spawning.
    Repo / cwd: <absolute path>
 
    ## What I found
-   <file paths with line numbers, error output, repro steps. Facts only.>
+   <file paths with line numbers, error output, repro steps, or verified target API/import path if migrating. Facts only.>
 
    ## Goal
    <what "done" looks like>
@@ -60,6 +60,8 @@ When unsure if the user wants it, ask once in your reply instead of spawning.
    - Do not commit, push, or open MRs unless the user asks in this tab.
    - An MR with a visible Stratus change gets before/after screenshots
      (`deseng-ship` phase 4), even when a test also proves the fix.
+   - For formatting, linting, and tests, follow the repo's `repo-validation`
+     skill instead of guessing tool commands.
    - Stop and summarize if the scope grows beyond the goal.
 
    ## Suggested skills
