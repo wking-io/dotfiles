@@ -105,6 +105,15 @@ mkdir -p "$STATE_DIR"
 die() { echo "stratus-prod: $*" >&2; exit 1; }
 rex_cli() { if command -v rex >/dev/null; then rex "$@"; else "$REX_BUNDLED" "$@"; fi; }
 
+# Rex sets REX_BLOCK (not REX_SESSION) in windows started via `rex window new`.
+# Resolve the current session from REX_BLOCK when REX_SESSION is unset.
+require_rex_session() {
+  if [ -z "${REX_SESSION:-}" ] && [ -n "${REX_BLOCK:-}" ]; then
+    REX_SESSION=$(rex_cli window ls --json 2>/dev/null | jq -r '.session_id // empty')
+  fi
+  [ -n "${REX_SESSION:-}" ] || die "REX_SESSION is not set; run inside Rex"
+}
+
 worktree_root() {
   git -C "${1:-.}" rev-parse --show-toplevel 2>/dev/null || die "not a git worktree: ${1:-.}"
 }
@@ -604,7 +613,7 @@ start_one() {
   ! check_port "$dir" "$port" "$mode" || return 0
   ensure_room dev
 
-  [ -n "${REX_SESSION:-}" ] || die "REX_SESSION is not set; run inside Rex"
+  require_rex_session
   node_bin=$(command -v node)
   vite_config=$(vite_config_for "$dir" "$mode")
   if [ "$mode" = review ]; then label="review, "; fi
@@ -637,7 +646,7 @@ start_static() {
   port=$(port_for "$dir")
 
   ! check_port "$dir" "$port" static || return 0
-  [ -n "${REX_SESSION:-}" ] || die "REX_SESSION is not set; run inside Rex"
+  require_rex_session
   # Check the cap before spending minutes on the build, and again after it.
   ensure_room static
   build_static "$dir"
