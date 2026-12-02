@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# Start Playwright's Chrome for Testing from $HOME so `:9222` never inherits
+# (and pins) a caller's git worktree as its cwd (retro R-20261125-2).
+shopt -s nullglob
+bins=("$HOME"/Library/Caches/ms-playwright/chromium-*/chrome-mac-arm64/"Google Chrome for Testing.app"/Contents/MacOS/"Google Chrome for Testing")
+if [ "${#bins[@]}" -eq 0 ]; then
+  echo "agent-chrome: Playwright Chrome for Testing not found; run \`npx playwright install chromium\`" >&2
+  exit 1
+fi
+bin=$(printf '%s\n' "${bins[@]}" | sort -V | tail -n 1)
+cd "$HOME"
+exec "$bin" "$@"
