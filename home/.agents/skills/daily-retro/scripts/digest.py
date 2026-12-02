@@ -56,7 +56,9 @@ CORRECTION = re.compile(
     # "I don't think we use a secondary 3 dots button anywhere".
     r"i want [\w ]{1,30}\bnot\b|don'?t (do it |change it |edit it )?manually|i don'?t think (we|you|that|this|it)\b|"
     # 2026-11-24 misses: "...they still aren't", "Give me the link is what I mean".
-    r"still (aren'?t|isn'?t|doesn'?t|haven'?t|hasn'?t)|is what i mean)\b",
+    r"still (aren'?t|isn'?t|doesn'?t|haven'?t|hasn'?t)|is what i mean|"
+    # 2026-12-02 misses: "Can you get a better screenshot before and after?", "needs more screenshots".
+    r"(better|more) screens?j?ots?)\b",
     re.I,
 )
 # A fresh-topic prompt is still a correction when it points back at earlier work.
@@ -76,6 +78,7 @@ SYNTHETIC = re.compile(
     r"Parent( update| follow-up)?:|Parent, queued|Parent (rule|here)\b|New task from the parent|Queued for after|Task \(|"
     r"(Follow-up|New request) from the user|When your current step is done, read|The user decided\b|Phase [A-Z]: |"
     r"Your last request failed because|The user submitted the decision page|"  # fallback resumes, decision-page inbox
+    r"This session has been converted into an orchestrator|"  # /orchestrator conversion
     r"(New )?[Ss]tanding rule from |Worker \S+ stopped|"  # relayed rules, worker wake-ups
     r"[^\n]{0,80}\bRead /tmp/\S+ and (do|follow))",
     re.I,
@@ -150,7 +153,7 @@ def main() -> None:
         s = {
             "file": f, "cwd": head.get("cwd", "?"), "name": None, "prompts": [], "errors": [],
             "tools": collections.Counter(), "skills": collections.Counter(), "compactions": 0,
-            "first": None, "last": None, "last_asst": None, "fresh": set(), "blocked": [], "slow": [], "race_reads": 0, "model_errors": [],
+            "first": None, "last": None, "last_asst": None, "fresh": set(), "after_model_error": set(), "blocked": [], "slow": [], "race_reads": 0, "model_errors": [],
         }
         calls = {}
         for e in ents:
@@ -186,6 +189,8 @@ def main() -> None:
                 s["model_errors"][-1][2] = role == "assistant" and m.get("stopReason") != "error"
             if role == "user":
                 s["prompts"].append((t, text_of(m.get("content")).strip()))
+                if s["model_errors"] and s["model_errors"][-1][2] is False:
+                    s["after_model_error"].add(t)
                 # First prompt after 2+ h with no reply opens a new topic, so "X is not working"
                 # reports a problem rather than correcting the agent (2026-11-19 webcam ask).
                 if not s["last_asst"] or (t - s["last_asst"]).total_seconds() > 7200:
@@ -232,9 +237,11 @@ def main() -> None:
     broadcast = {k for k, v in fan.items() if len(v) >= 5}
     is_synth = lambda p: bool(SYNTHETIC.match(p)) or p[:120] in broadcast
     human = [(s, t, p) for s, t, p in prompts if not is_synth(p)]
+    retry_nudge = re.compile(r"^(try again|continue|retry)[.!?]?$", re.I)
     corrections = [(s, t, p) for s, t, p in human
                    if (CORRECTION.search(p[:200]) or (len(p) < 200 and INSTEAD_OF.search(p)))
-                   and not (t in s["fresh"] and not STILL_OR_AGAIN.search(p[:200]))]
+                   and not (t in s["fresh"] and not STILL_OR_AGAIN.search(p[:200]))
+                   and not (t in s["after_model_error"] and retry_nudge.match(p.strip()))]
     errs = [(s, *e) for s in sessions for e in s["errors"]]
     tools = sum((s["tools"] for s in sessions), collections.Counter())
     skills = sum((s["skills"] for s in sessions), collections.Counter())
