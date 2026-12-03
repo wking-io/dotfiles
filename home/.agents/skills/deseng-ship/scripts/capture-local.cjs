@@ -329,9 +329,48 @@ async function runPage(context, base, side, mode) {
   }
 }
 
+function otherLockActive() {
+  for (let i = 1; i <= LOCK_SLOTS; i++) {
+    const dir = path.join(lockRoot, `slot${i}`);
+    if (dir === lockDir || !fs.existsSync(dir)) continue;
+    let pid = 0;
+    try { pid = Number(fs.readFileSync(path.join(dir, 'pid'), 'utf8')); } catch {}
+    try { if (pid > 0) { process.kill(pid, 0); return true; } } catch {}
+  }
+  return false;
+}
+
+async function pruneExcessLocalhostTabs(limit = 10) {
+  if (otherLockActive()) return;
+  try {
+    const res = await fetch('http://127.0.0.1:9222/json/list', { signal: AbortSignal.timeout(3000) });
+    if (!res.ok) return;
+    const targets = await res.json();
+    const pages = targets.filter(t => t.type === 'page' && /^(?:https?:\/\/localhost:|about:blank)/.test(t.url || ''));
+    if (pages.length <= limit) return;
+    for (const tab of pages.slice(limit)) {
+      await fetch(`http://127.0.0.1:9222/json/close/${tab.id}`, { signal: AbortSignal.timeout(2000) }).catch(() => {});
+    }
+  } catch {}
+}
+
+async function connectWithRetry(url, { attempts = 3, timeout = 20000, backoffMs = 2000 } = {}) {
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      return await chromium.connectOverCDP(url, { timeout });
+    } catch (err) {
+      const msg = String((err && err.message) || err);
+      const retryable = /Timeout|ECONNRESET/i.test(msg);
+      if (!retryable || attempt === attempts) throw err;
+      await new Promise(r => setTimeout(r, backoffMs * attempt));
+    }
+  }
+}
+
 (async () => {
   await acquireLock();
-  const browser = await chromium.connectOverCDP('http://127.0.0.1:9222', { timeout: 20000 });
+  await pruneExcessLocalhostTabs();
+  const browser = await connectWithRetry('http://127.0.0.1:9222');
   try {
     const context = browser.contexts()[0];
     const live = await context.cookies('https://dash.cloudflare.com');
