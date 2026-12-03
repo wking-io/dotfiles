@@ -10,6 +10,7 @@ test("blocks recursive grep invocations", () => {
 		"cd ~/Developer/work/stratus && grep -R foo .",
 		"egrep -ir 'bar' src/",
 		"grep --recursive foo src/",
+		"timeout 30 grep -rn foo src/",
 	];
 	for (const cmd of bad) assert.equal(findsRecursiveGrep(cmd), true, cmd);
 });
@@ -19,6 +20,8 @@ test("allows non-recursive grep, git grep, rg, and heredoc text", () => {
 		"rg -n foo src/",
 		"ps aux | grep node",
 		"grep -n foo package.json",
+		"grep -n 'foo -r bar' package.json",
+		'echo "=== 5. grep -r blocks ==="',
 		"git grep -n foo",
 		"cat > note.md <<'EOF'\nNever run grep -r in ~/Developer/work.\nEOF",
 	];

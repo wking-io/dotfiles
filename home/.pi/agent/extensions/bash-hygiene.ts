@@ -34,15 +34,23 @@ function stripHeredocs(raw: string): string {
 	return raw.replace(HEREDOC_RE, "");
 }
 
+function stripQuotes(text: string): string {
+	return text.replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, " ");
+}
+
 /** True when a bash command invokes standalone grep/egrep/fgrep recursively. */
 export function findsRecursiveGrep(rawCommand: string): boolean {
 	const command = stripHeredocs(rawCommand);
 	return command.split(/\n|;|&&|\|\||\|/).some((segment) => {
-		const s = segment.trim();
+		let s = segment.trim();
 		if (!s || /\bgit\s+grep\b/.test(s)) return false;
-		const match = s.match(/(?:^|\s)(?:e|f)?grep(?=\s|$)([\s\S]*)/);
+		s = s.replace(/^[({]+\s*/, "");
+		s = s.replace(/^(?:(?:env|exec|nohup)\s+|[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S*)\s+)+/, "");
+		s = s.replace(/^(?:g?timeout)(?:\s+-\S+)*\s+\d+(?:\.\d+)?[smhd]?\s+/, "");
+		s = s.replace(/^xargs(?:\s+-[a-zA-Z0-9]+)*\s+/, "");
+		const match = s.match(/^(?:\S*\/)?(?:e|f)?grep(?=\s|$)([\s\S]*)/);
 		if (!match) return false;
-		const args = match[1] ?? "";
+		const args = stripQuotes(match[1] ?? "");
 		return /(?:^|\s)-[a-zA-Z]*[rR][a-zA-Z]*(?:\s|$)/.test(args) || /(?:^|\s)--(?:dereference-)?recursive(?:\s|$)/.test(args);
 	});
 }
