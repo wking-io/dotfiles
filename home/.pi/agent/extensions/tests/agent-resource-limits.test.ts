@@ -15,6 +15,11 @@ test("detects vitest, tsc, and pnpm/npm test or typecheck commands", () => {
 		"pnpm test:unit",
 		"npm test",
 		"pnpm exec tsc --noEmit",
+		"timeout 1200 pnpm exec vitest related --run react/foo.tsx",
+		"(timeout 3600 npx vitest run --config vitest.config.ts foo.test.ts > /tmp/out.txt 2>&1)",
+		"git diff --name-only | xargs npx vitest related --run",
+		"gtimeout -k 10 300 pnpm test",
+		"nice -n 10 nohup pnpm exec tsc --noEmit",
 	];
 	for (const cmd of heavy) assert.equal(needsHeavySlot(cmd), true, cmd);
 });

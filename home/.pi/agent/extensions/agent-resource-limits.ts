@@ -30,14 +30,31 @@ export const DEFAULT_SLOTS_DIR = join(tmpdir(), "pi-heavy-slots");
 const HEREDOC_RE = /<<-?\s*(['"]?)(\w+)\1[^\n]*\n[\s\S]*?\n\s*\2\s*(?=\n|$)/g;
 const STALE_UNWRITTEN_MS = 5_000;
 
+/** Strip leading subshell openers, env assignments, and command wrappers (`timeout`, `xargs`, `nohup`, `nice`, `env`, `exec`). */
+function stripCommandWrappers(segment: string): string {
+	let s = segment.trim();
+	while (true) {
+		const prev = s;
+		s = s.replace(/^[({]+\s*/, "");
+		s = s.replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S*)\s+)+/, "");
+		s = s.replace(/^(?:env|exec|nohup)\s+/, "");
+		s = s.replace(/^nice(?:\s+(?:-n\s+\S+|-\d+))?\s+/, "");
+		s = s.replace(
+			/^(?:g?timeout)(?:\s+(?:--[a-zA-Z0-9_-]+(?:=\S+)?|-[a-zA-Z](?:\s+\S+)?))*\s+\d+(?:\.\d+)?[smhd]?\s+/,
+			"",
+		);
+		s = s.replace(/^xargs(?:\s+(?:-[a-zA-Z0-9]+(?:\s+(?!npx|pnpm|npm|yarn|vitest|tsc)\S+)?|--[a-zA-Z0-9_-]+(?:=\S+)?))*\s+/, "");
+		if (s === prev) break;
+	}
+	return s;
+}
+
 /** True when a bash command runs a heavy test or typecheck job (vitest / tsc). */
 export function needsHeavySlot(rawCommand: string): boolean {
 	const command = rawCommand.replace(HEREDOC_RE, "");
 	return command.split(/\n|;|&&|\|\||\|/).some((segment) => {
-		let s = segment.trim();
+		const s = stripCommandWrappers(segment);
 		if (!s || /(?:^|\s)--(?:help|version)(?:\s|$)/.test(s)) return false;
-		// Strip leading env assignments (`FOO=1 BAR=2 cmd ...`) and `env` / `exec` wrappers.
-		s = s.replace(/^(?:(?:env|exec)\s+|[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S*)\s+)+/, "");
 		// Direct binary invocation: `vitest ...`, `./node_modules/.bin/vitest ...`, `tsc ...`
 		if (/^(?:\S*\/)?(?:vitest|tsc)(?:\s|$)/.test(s)) return true;
 		// Package-runner invocation: `npx vitest`, `pnpm exec tsc`, `pnpm -F ... typecheck`, `npm test`
