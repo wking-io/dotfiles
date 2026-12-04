@@ -10,7 +10,7 @@ Rules:
 - On a `Worker NAME stopped` message: start any phase it unblocks, then tell the user one line per finished worker (its result, or the question it's waiting on). You also get this message when the user talks to a worker directly; if nothing changed for you, reply in one line.
 - When a worker's output is visual (Crit nodes, screenshots, Figma frames), its task says to publish each piece as soon as it exists and where the user can watch, so the user can review progress before the worker finishes.
 - List workers: `rex window ls -s "$REX_SESSION" --json`. Read one: `rex capture -s "$REX_SESSION" -b BLOCK --trim --unwrap | tail -n 60`. A spinner line (`── ⠋ ...`) means it's busy.
-- Steer a worker only when it's idle at its prompt: `rex send -s "$REX_SESSION" -b BLOCK 'message'` then `rex send-key -s "$REX_SESSION" -b BLOCK enter`. Never type into a busy worker.
+- Steer a worker: `rex send -s "$REX_SESSION" -b BLOCK 'message'` then `rex send-key -s "$REX_SESSION" -b BLOCK enter`. This works whether the worker is idle or busy.
 - New worker: write the task to a file, then `rex window new -s "$REX_SESSION" NAME -c DIR --focus=false --keep-open --json -- env PI_PARENT_SESSION=$PI_SESSION_ID PI_WORKER_NAME=NAME pi --model MODEL @/path/task.md "Read the attached task and carry it out."`. The two variables make the worker wake you when it stops; leave them out and it won't. Never pass a long task inline (`pi "<task>"`): SentinelOne SIGKILLs node when cwd + one argument reaches 1024 bytes (see briefs/pi-sigkill-findings.md).
 - Model selection:
   - Orchestrators: `cloudflare/gemini-4-neon:medium` (default in `settings.json`).
