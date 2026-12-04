@@ -58,7 +58,10 @@ CORRECTION = re.compile(
     # 2026-11-24 misses: "...they still aren't", "Give me the link is what I mean".
     r"still (aren'?t|isn'?t|doesn'?t|haven'?t|hasn'?t)|is what i mean|"
     # 2026-12-02 misses: "Can you get a better screenshot before and after?", "needs more screenshots".
-    r"(better|more) screens?j?ots?)\b",
+    r"(better|more) screens?j?ots?|"
+    # 2026-12-04 misses: "Recheck those MRs most of them are already merged",
+    # "mix of older versions and states", "The spacing isn't exatly the same".
+    r"recheck (those|these|the) (mrs|prs)|mix of older versions|(isn'?t|aren'?t) exa?ctly the same)\b",
     re.I,
 )
 # A fresh-topic prompt is still a correction when it points back at earlier work.
@@ -72,7 +75,9 @@ INSTEAD_OF = re.compile(r"\byou\b.*\binstead of\b", re.I)
 SYNTHETIC = re.compile(
     r"^(Compaction has just completed|<file name=|Read /tmp/|Read ~/|Read the attached|"
     r"New task from the user:|Context from the parent session|"  # parent-agent steers sent via rex
-    r"New change from the user|User decision:|Unblock notes from the parent|"  # orchestrator steers
+    r"New change from the user|User decision[: ]|Unblock notes from the parent|"  # orchestrator steers
+    r"User: |User says |Also from the user:|Two tasks from the user|New (section|follow-up) from the user|"
+    r"New follow-up:|Next( task)?:|Sync (with|from) |FYI \(no reply needed\):|Heads-up, |"
     r"From the user[ ,:(]|Correction from the user:|Parent check-in on|Parent orchestrator:|From hq:|"  # relays
     r"(Update|Heads-up|FYI|Decision|Additional requirements) from |New task: read /|Wait for my next message|"  # parent-tab steers
     r"Parent( update| follow-up)?:|Parent, queued|Parent (rule|here)\b|New task from the parent|Queued for after|Task \(|"
