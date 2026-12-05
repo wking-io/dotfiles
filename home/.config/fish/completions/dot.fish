@@ -14,16 +14,22 @@ complete -c dot -n "__fish_use_subcommand" -a "retry-failed" -d "Retry failed pa
 complete -c dot -n "__fish_use_subcommand" -a "benchmark-shell" -d "Benchmark Fish shell startup performance"
 complete -c dot -n "__fish_use_subcommand" -a "gen-ssh-key" -d "Generate SSH key for GitHub/GitLab with email"
 complete -c dot -n "__fish_use_subcommand" -a "stow" -d "Create symlinks for dotfiles using GNU Stow"
+complete -c dot -n "__fish_use_subcommand" -a "work" -d "Turn the Cloudflare work profile on or off"
 complete -c dot -n "__fish_use_subcommand" -a "completions" -d "Generate Fish shell completions"
 complete -c dot -n "__fish_use_subcommand" -a "link" -d "Install dot command globally (create symlink in PATH)"
 complete -c dot -n "__fish_use_subcommand" -a "unlink" -d "Uninstall global dot command (remove symlink)"
 complete -c dot -n "__fish_use_subcommand" -a "edit" -d "Open dotfiles in editor"
 complete -c dot -n "__fish_use_subcommand" -a "help" -d "Show help message"
 
-# Global options
-complete -c dot -n "__fish_use_subcommand" -l "skip-ssh" -d "Skip SSH key generation"
+# Global and init options
+complete -c dot -n "__fish_seen_subcommand_from init" -l "skip-ssh" -d "Skip SSH key generation"
 complete -c dot -n "__fish_use_subcommand" -l "version" -d "Show version information"
 complete -c dot -n "__fish_use_subcommand" -s "h" -l "help" -d "Show help message"
+
+# Work subcommands
+complete -c dot -n "__fish_seen_subcommand_from work" -n "not __fish_seen_subcommand_from enable disable status" -a "enable" -d "Stow work config and install work formulae"
+complete -c dot -n "__fish_seen_subcommand_from work" -n "not __fish_seen_subcommand_from enable disable status" -a "disable" -d "Unstow work config"
+complete -c dot -n "__fish_seen_subcommand_from work" -n "not __fish_seen_subcommand_from enable disable status" -a "status" -d "Show the current profile"
 
 # Package subcommands
 complete -c dot -n "__fish_seen_subcommand_from package" -n "not __fish_seen_subcommand_from add remove update list help" -a "add" -d "Add package to bundle and install it"

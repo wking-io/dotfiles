@@ -1,0 +1,2 @@
+# Work profile formulae (installed when `dot work` is enabled). Casks go in packages/bundle.
+brew "glab"
