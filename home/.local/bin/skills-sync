@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# skills-sync: run the `skills` CLI, then keep installed skills in dotfiles.
+#
+#   skills-sync update                # update every global skill from its source
+#   skills-sync add <pkg> --skill x   # install (global is added for you)
+#   skills-sync                       # only relink
+#
+# `npx skills add/update` writes real directories into ~/.agents/skills, replacing
+# the symlinks into ~/.dotfiles (seen 2026-11-18, retro). After it runs, every
+# real directory there that .skill-lock.json tracks is moved into
+# ~/.dotfiles/home/.agents/skills (replacing the old copy) and linked back, so the
+# lock file keeps the source and dotfiles keep the content. Commit the result.
+set -euo pipefail
+
+SKILLS="$HOME/.agents/skills"
+DOTFILES_SKILLS="${DOTFILES_DIR:-$HOME/.dotfiles}/home/.agents/skills"
+LOCK="$HOME/.agents/.skill-lock.json"
+
+if [ $# -gt 0 ]; then
+  case "$1" in
+    add | a | update | upgrade) cmd="$1"; shift; (cd "$HOME" && npx -y skills "$cmd" --global --yes "$@") ;;
+    *) (cd "$HOME" && npx -y skills "$@") ;;
+  esac
+fi
+
+tracked=$(jq -r '.skills | keys[]' "$LOCK")
+for dir in "$SKILLS"/*/; do
+  dir="${dir%/}"
+  name=$(basename "$dir")
+  [ -L "$dir" ] && continue
+  grep -qx "$name" <<<"$tracked" || { echo "skills-sync: $name is not in $LOCK; left as is" >&2; continue; }
+  rm -rf "${DOTFILES_SKILLS:?}/$name"
+  mv "$dir" "$DOTFILES_SKILLS/$name"
+  ln -s "../../.dotfiles/home/.agents/skills/$name" "$SKILLS/$name"
+  echo "linked $name"
+done
+
+git -C "$DOTFILES_SKILLS" status --short -- . ../.skill-lock.json

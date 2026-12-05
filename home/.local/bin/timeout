@@ -1,0 +1,3 @@
+#!/bin/sh
+# GNU timeout shim on macOS via Homebrew coreutils (retro R-20261124-8).
+exec gtimeout "$@"

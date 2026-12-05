@@ -1,0 +1,9 @@
+{
+  "theme": "ember-hollow",
+  "lastChangelogVersion": "1.5.0",
+  "defaultProvider": "cloudflare",
+  "defaultModel": "gemini-4-neon",
+  "packages": [
+    "../../Developer/personal/eir/main"
+  ]
+}

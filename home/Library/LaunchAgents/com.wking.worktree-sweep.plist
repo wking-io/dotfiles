@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Remove merged, idle git worktrees every evening at 18:30 local time
+  (Central). The rules live in ~/.local/bin/worktree-sweep; the report goes to
+  ~/.local/state/worktree-sweep/<date>.md.
+  Preview: worktree-sweep --dry-run
+  Run now: launchctl kickstart gui/$(id -u)/com.wking.worktree-sweep
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.wking.worktree-sweep</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/bash</string>
+		<string>-c</string>
+		<string>mkdir -p "$HOME/.local/state/worktree-sweep" &amp;&amp; exec /usr/bin/python3 "$HOME/.local/bin/worktree-sweep" &gt;&gt; "$HOME/.local/state/worktree-sweep/launch.log" 2&gt;&amp;1</string>
+	</array>
+	<key>StartCalendarInterval</key>
+	<dict>
+		<key>Hour</key>
+		<integer>18</integer>
+		<key>Minute</key>
+		<integer>30</integer>
+	</dict>
+	<key>RunAtLoad</key>
+	<false/>
+	<key>LowPriorityIO</key>
+	<true/>
+	<key>Nice</key>
+	<integer>10</integer>
+</dict>
+</plist>

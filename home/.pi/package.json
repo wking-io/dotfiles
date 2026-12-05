@@ -1,0 +1,29 @@
+{
+  "name": ".pi",
+  "private": true,
+  "type": "module",
+  "packageManager": "npm@11.11.0",
+  "workspaces": [
+    "agent/extensions/*"
+  ],
+  "scripts": {
+    "check": "npm run check --workspace=pi-extension-private-gateway && npm run check --workspace=pi-cfpaste-extension && npm run check --workspace=pi-save-md-extension && npm run check --workspace=pi-worktrees-extension",
+    "test:cfpaste": "npm run test --workspace=pi-cfpaste-extension",
+    "test:git-interceptor": "node --import tsx --test agent/extensions/tests/git-interceptor.test.ts",
+    "test:continue-after-compaction": "node --import tsx --test agent/extensions/tests/continue-after-compaction.test.ts",
+    "test:save-md": "npm run test --workspace=pi-save-md-extension",
+    "test:worker-configuration-guard": "node --import tsx --test agent/extensions/tests/worker-configuration-guard.test.ts",
+    "test:stratus-prod": "node --import tsx --test agent/extensions/tests/stratus-prod.test.ts",
+    "test:orchestrator-short-commands": "node --import tsx --test agent/extensions/tests/orchestrator-short-commands.test.ts",
+    "test:read-waits-for-bash": "node --import tsx --test agent/extensions/tests/read-waits-for-bash.test.ts",
+    "test:decision-page-inbox": "node --import tsx --test agent/extensions/tests/decision-page-inbox.test.ts",
+    "test:pinned-urls": "node --import tsx --test agent/extensions/tests/pinned-urls.test.ts",
+    "test:model-fallback": "node --import tsx --test agent/extensions/tests/model-fallback.test.ts"
+  },
+  "dependencies": {
+    "@earendil-works/pi-ai": "^1.4.0",
+    "@earendil-works/pi-coding-agent": "^1.4.0",
+    "@earendil-works/pi-tui": "^1.4.0",
+    "typebox": "^1.1.38"
+  }
+}

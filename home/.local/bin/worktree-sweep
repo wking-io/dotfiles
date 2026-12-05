@@ -1,0 +1,639 @@
+#!/usr/bin/env python3
+"""worktree-sweep: remove git worktrees whose work has landed and nobody is using.
+
+Runs nightly from ~/Library/LaunchAgents/com.wking.worktree-sweep.plist and by
+hand. Repos swept: the Stratus main checkout ($STRATUS_MAIN, default
+~/Developer/work/stratus) and every `.bare`-layout repo under ~/Developer/*/*
+(see the `worktrees` skill).
+
+A worktree is removed only when every check passes; anything uncertain is kept
+and listed with the reason:
+  1. It is a linked worktree: not the main checkout, not the repo's default
+     branch, and holds no `.eir` run state.
+  2. `git status --porcelain` is empty (no changes, no untracked files).
+  3. Its work has landed. On a branch: a merged GitLab MR / GitHub PR whose
+     head commit is the local HEAD, or HEAD is already in origin/<default
+     branch>, or every commit is already in another branch by patch-id
+     (`git cherry`), or merging it into that branch changes nothing
+     (`git merge-tree`), and that branch has an open or merged MR (or is
+     origin/staging / the default branch). The last covers migration area
+     branches, which an integration branch cherry-picks and which never get
+     an MR of their own. An open MR for the branch itself keeps it.
+     Detached: HEAD is on some remote branch (`git branch -r --contains`).
+  4. Nothing is using it: no process has its cwd inside, no pi session written
+     in the last IDLE_HOURS mentions its path, and git has not touched it
+     (index, HEAD) in IDLE_HOURS.
+Removal is `git worktree remove` (never --force), then the local branch (if
+any) is deleted, then the worktree's stratus-prod port and marker are dropped.
+
+It also fast-forwards the Stratus main checkout to origin/staging when that
+checkout is clean and on staging. Pi sessions started there load Stratus's
+repo skills from it; 1848 commits behind, they read skills from a folder
+staging had already moved (.opencode/skills → .agents/skills, 2026-11-06).
+When it is dirty or on another branch, the report lists it under "Needs you".
+
+Usage: worktree-sweep [--dry-run] [--idle-hours N]
+Report: ~/.local/state/worktree-sweep/<date>.md (the daily retro reads it).
+A dry run writes $TMPDIR/worktree-sweep-dry-run.md instead, so it never
+replaces the real nightly report.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.parse
+from dataclasses import dataclass, field
+from pathlib import Path
+
+HOME = Path.home()
+STRATUS_MAIN = Path(os.environ.get("STRATUS_MAIN", HOME / "Developer/work/stratus"))
+STATE_DIR = HOME / ".local/state/worktree-sweep"
+SESSIONS_DIR = HOME / ".pi/agent/sessions"
+STRATUS_PROD_STATE = HOME / ".local/state/stratus-prod"
+DEFAULT_IDLE_HOURS = 12
+
+# launchd starts with a bare PATH; glab, gh and git live here.
+os.environ["PATH"] = ":".join(
+    [
+        str(HOME / ".local/bin"),
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+        "/usr/bin",
+        "/bin",
+        "/usr/sbin",  # lsof
+        "/sbin",
+        os.environ.get("PATH", ""),
+    ]
+)
+
+
+def run(args: list[str], cwd: Path | None = None, timeout: int = 120) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+
+
+def git(repo: Path, *args: str, timeout: int = 120) -> subprocess.CompletedProcess[str]:
+    # --no-optional-locks: a plain `git status` rewrites the index, which made every
+    # worktree look touched by git in the last IDLE_HOURS (the sweep's own run).
+    return run(["git", "--no-optional-locks", "-C", str(repo), *args], timeout=timeout)
+
+
+@dataclass
+class Worktree:
+    path: Path
+    head: str
+    branch: str | None  # None when detached
+    is_main: bool
+
+
+@dataclass
+class Outcome:
+    repo: Path
+    worktree: Worktree
+    removed: bool = False
+    reason: str = ""
+    notes: list[str] = field(default_factory=list)
+
+
+def find_repos() -> list[Path]:
+    repos: list[Path] = []
+    if (STRATUS_MAIN / ".git").exists():
+        repos.append(STRATUS_MAIN)
+    for root in sorted((HOME / "Developer").glob("*/*")):
+        if (root / ".bare").is_dir():
+            repos.append(root)
+    return repos
+
+
+def list_worktrees(repo: Path) -> list[Worktree]:
+    out = git(repo, "worktree", "list", "--porcelain").stdout
+    worktrees: list[Worktree] = []
+    first = True
+    for block in out.strip().split("\n\n"):
+        fields: dict[str, str] = {}
+        for line in block.splitlines():
+            key, _, value = line.partition(" ")
+            fields[key] = value
+        if "worktree" not in fields:
+            continue
+        # The first entry is the main worktree (or the bare repo itself).
+        if "bare" not in fields:
+            branch = fields.get("branch", "").removeprefix("refs/heads/") or None
+            worktrees.append(Worktree(Path(fields["worktree"]), fields.get("HEAD", ""), branch, is_main=first))
+        first = False
+    return worktrees
+
+
+def default_branch(repo: Path) -> str:
+    ref = git(repo, "symbolic-ref", "--short", "refs/remotes/origin/HEAD").stdout.strip()
+    return ref.removeprefix("origin/") or "main"
+
+
+def origin_url(repo: Path) -> str:
+    return git(repo, "remote", "get-url", "origin").stdout.strip()
+
+
+def gitlab_project(url: str) -> str | None:
+    # git@gitlab.cfdata.org:group/project.git or https://gitlab.cfdata.org/group/project.git
+    for prefix in ("git@gitlab.cfdata.org:", "https://gitlab.cfdata.org/", "ssh://git@gitlab.cfdata.org/"):
+        if url.startswith(prefix):
+            return url.removeprefix(prefix).removesuffix(".git")
+    return None
+
+
+def github_repo(url: str) -> str | None:
+    for prefix in ("git@github.com:", "https://github.com/", "ssh://git@github.com/"):
+        if url.startswith(prefix):
+            return url.removeprefix(prefix).removesuffix(".git")
+    return None
+
+
+@dataclass
+class ReviewState:
+    """Merge requests / pull requests for one branch."""
+
+    known: bool  # False when the lookup failed
+    open_refs: list[str] = field(default_factory=list)
+    merged: list[tuple[str, str]] = field(default_factory=list)  # (ref, head sha)
+    closed_refs: list[str] = field(default_factory=list)
+
+
+_GITLAB_AUTH_OK: bool | None = None
+
+
+def gitlab_auth_ok() -> bool:
+    """Check glab auth for gitlab.cfdata.org once per run so expired tokens fail fast."""
+    global _GITLAB_AUTH_OK
+    if _GITLAB_AUTH_OK is None:
+        if not shutil.which("glab"):
+            _GITLAB_AUTH_OK = False
+        else:
+            result = run(["glab", "api", "--hostname", "gitlab.cfdata.org", "user"], timeout=30)
+            _GITLAB_AUTH_OK = result.returncode == 0
+    return _GITLAB_AUTH_OK
+
+
+def gitlab_review_state(project: str, branch: str) -> ReviewState:
+    if not gitlab_auth_ok():
+        return ReviewState(known=False)
+    path = f"projects/{urllib.parse.quote(project, safe='')}/merge_requests?" + urllib.parse.urlencode(
+        {"source_branch": branch, "state": "all", "per_page": 20}
+    )
+    result = run(["glab", "api", "--hostname", "gitlab.cfdata.org", path], timeout=60)
+    if result.returncode != 0:
+        return ReviewState(known=False)
+    try:
+        mrs = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        return ReviewState(known=False)
+    state = ReviewState(known=True)
+    for mr in mrs:
+        ref = f"!{mr['iid']}"
+        if mr["state"] == "merged":
+            state.merged.append((ref, mr.get("sha") or ""))
+        elif mr["state"] == "opened":
+            state.open_refs.append(ref)
+        else:
+            state.closed_refs.append(ref)
+    return state
+
+
+def github_review_state(repo: str, branch: str) -> ReviewState:
+    if not shutil.which("gh"):
+        return ReviewState(known=False)
+    result = run(
+        ["gh", "pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--json", "number,state,headRefOid"],
+        timeout=60,
+    )
+    if result.returncode != 0:
+        return ReviewState(known=False)
+    state = ReviewState(known=True)
+    for pr in json.loads(result.stdout or "[]"):
+        ref = f"#{pr['number']}"
+        if pr["state"] == "MERGED":
+            state.merged.append((ref, pr.get("headRefOid") or ""))
+        elif pr["state"] == "OPEN":
+            state.open_refs.append(ref)
+        else:
+            state.closed_refs.append(ref)
+    return state
+
+
+def process_cwds() -> list[str] | None:
+    """Working directories of running processes; None when lsof can't tell us."""
+    try:
+        result = run(["lsof", "-d", "cwd", "-Fn"], timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    cwds = [line[1:] for line in result.stdout.splitlines() if line.startswith("n")]
+    # lsof exits 1 on harmless permission warnings; an empty list means it failed.
+    return cwds or None
+
+
+def _session_active_text(session: Path) -> str | None:
+    """Return searchable text from a pi session's cwd, user prompts, and toolCall args.
+
+    Skips `toolResult` stdout (so `git worktree list` or reading sweep reports never pins
+    unrelated worktrees) and skips `daily-retro` sessions altogether.
+    """
+    parts: list[str] = []
+    try:
+        with session.open("r", encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                try:
+                    entry = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if entry.get("type") == "session" and entry.get("cwd"):
+                    parts.append(str(entry["cwd"]))
+                    continue
+                if entry.get("type") != "message":
+                    continue
+                msg = entry.get("message") or {}
+                role = msg.get("role")
+                content = msg.get("content")
+                if role == "user":
+                    text = (
+                        content
+                        if isinstance(content, str)
+                        else "\n".join(
+                            c.get("text", "")
+                            for c in (content or [])
+                            if isinstance(c, dict) and c.get("type") == "text"
+                        )
+                    )
+                    if '<skill name="daily-retro"' in text:
+                        return None
+                    if text:
+                        parts.append(text)
+                elif role == "assistant" and isinstance(content, list):
+                    for block in content:
+                        if isinstance(block, dict) and block.get("type") == "toolCall":
+                            args = block.get("arguments")
+                            if args:
+                                parts.append(json.dumps(args, ensure_ascii=False))
+    except OSError:
+        return None
+    return "\n".join(parts)
+
+
+def recent_session_texts(idle_hours: int) -> list[str]:
+    cutoff = time.time() - idle_hours * 3600
+    texts: list[str] = []
+    for p in SESSIONS_DIR.glob("*/*.jsonl"):
+        try:
+            if p.stat().st_mtime < cutoff:
+                continue
+        except OSError:
+            continue
+        text = _session_active_text(p)
+        if text:
+            texts.append(text)
+    return texts
+
+
+def mentioned_in_recent_sessions(path: Path, sessions: list[str]) -> bool:
+    needle = str(path)
+    return any(needle in text for text in sessions)
+
+
+def last_git_activity(worktree: Path) -> float:
+    gitdir = Path(git(worktree, "rev-parse", "--absolute-git-dir").stdout.strip())
+    stamps = [p.stat().st_mtime for p in (gitdir / "index", gitdir / "HEAD", gitdir / "logs/HEAD") if p.exists()]
+    return max(stamps, default=0.0)
+
+
+def review_state(repo: Path, branch: str, cache: dict[str, ReviewState]) -> ReviewState:
+    if branch not in cache:
+        url = origin_url(repo)
+        project, gh_repo = gitlab_project(url), github_repo(url)
+        cache[branch] = (
+            gitlab_review_state(project, branch)
+            if project
+            else github_review_state(gh_repo, branch)
+            if gh_repo
+            else ReviewState(known=False)
+        )
+    return cache[branch]
+
+
+def ref_exists(repo: Path, ref: str) -> bool:
+    return git(repo, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}").returncode == 0
+
+
+def all_commits_in(repo: Path, target: str, branch: str) -> bool:
+    """Whether `git cherry` finds every commit of branch in target by patch-id."""
+    cherry = git(repo, "cherry", target, branch, timeout=300)
+    return cherry.returncode == 0 and not any(line.startswith("+") for line in cherry.stdout.splitlines())
+
+
+def merge_adds_nothing(repo: Path, target: str, branch: str) -> bool:
+    """Whether merging branch into target leaves target's tree unchanged.
+
+    Catches integration branches that squashed or combined the area commits,
+    where patch-ids no longer match.
+    """
+    merged = git(repo, "merge-tree", "--write-tree", target, branch, timeout=300)
+    tree = git(repo, "rev-parse", f"{target}^{{tree}}").stdout.strip()
+    return merged.returncode == 0 and merged.stdout.split("\n", 1)[0].strip() == tree
+
+
+def commit_time(repo: Path, ref: str) -> int:
+    return int(git(repo, "log", "-1", "--format=%ct", ref).stdout.strip() or 0)
+
+
+def integrated_reason(repo: Path, wt: Worktree, base: str, cache: dict[str, ReviewState]) -> str | None:
+    """The branch (with an MR) that already holds every commit of wt's branch, if any.
+
+    Squash merges change patch-ids, so this mostly finds integration branches
+    whose MR is still open; that is fine, the area branch goes while they exist.
+    """
+    branch = wt.branch or ""
+    for trunk in dict.fromkeys((f"origin/{base}", "origin/staging")):
+        if ref_exists(repo, trunk) and all_commits_in(repo, trunk, branch):
+            return f"integrated into {trunk}"
+    since = commit_time(repo, branch)
+    locals_ = git(repo, "for-each-ref", "refs/heads", "--format=%(refname:short)").stdout.split()
+    for other in locals_:
+        if other in (branch, base):
+            continue
+        # The pushed copy is what the MR holds; fall back to local when the remote was deleted after merging.
+        target = f"origin/{other}" if ref_exists(repo, f"origin/{other}") else other
+        # A branch that holds this work was committed to after it.
+        if commit_time(repo, target) < since:
+            continue
+        if not (all_commits_in(repo, target, branch) or merge_adds_nothing(repo, target, branch)):
+            continue
+        review = review_state(repo, other, cache)
+        refs = review.open_refs + [ref for ref, _ in review.merged]
+        if refs:
+            return f"integrated into {other} ({', '.join(refs)})"
+    return None
+
+
+def detached_reason(repo: Path, wt: Worktree, base: str) -> tuple[bool, str]:
+    """Whether a detached HEAD is on a remote branch, so removing it loses nothing."""
+    out = git(repo, "branch", "-r", "--format=%(refname:short)", "--contains", wt.head, timeout=300).stdout
+    remotes = [r for r in out.split() if r != "origin" and not r.endswith("/HEAD")]
+    if not remotes:
+        return False, "detached HEAD not on any remote branch"
+    preferred = [r for r in (f"origin/{base}", "origin/staging") if r in remotes]
+    return True, f"detached at {wt.head[:11]}, on {(preferred or remotes)[0]}"
+
+
+def landed_reason(repo: Path, wt: Worktree, base: str, cache: dict[str, ReviewState]) -> tuple[bool, str]:
+    """Whether HEAD's work is already merged, and how we know."""
+    if wt.branch is None:
+        return detached_reason(repo, wt, base)
+    url = origin_url(repo)
+    project, gh_repo = gitlab_project(url), github_repo(url)
+    review = review_state(repo, wt.branch, cache)
+    if review.open_refs:
+        return False, f"open {', '.join(review.open_refs)}"
+    for ref, sha in review.merged:
+        if sha and sha == wt.head:
+            return True, f"{ref} merged"
+    if git(repo, "merge-base", "--is-ancestor", wt.head, f"origin/{base}").returncode == 0:
+        return True, f"in origin/{base}"
+    if review.known or not (project or gh_repo):
+        integrated = integrated_reason(repo, wt, base, cache)
+        if integrated:
+            return True, integrated
+    if review.merged:
+        return False, f"{', '.join(r for r, _ in review.merged)} merged, but HEAD has commits after it"
+    if review.closed_refs:
+        return False, f"{', '.join(review.closed_refs)} closed without merging"
+    if not review.known and (project or gh_repo):
+        return False, "could not look up its MR/PR"
+    return False, "no merged MR/PR and not in the default branch"
+
+
+def drop_stratus_prod_state(path: Path) -> None:
+    ports = STRATUS_PROD_STATE / "ports.json"
+    lock = STRATUS_PROD_STATE / "ports.lock"
+    if ports.exists():
+        for _ in range(50):
+            try:
+                lock.mkdir()
+                break
+            except FileExistsError:
+                time.sleep(0.1)
+        try:
+            data = json.loads(ports.read_text())
+            if data.pop(str(path), None) is not None:
+                ports.write_text(json.dumps(data, indent=2) + "\n")
+        finally:
+            try:
+                lock.rmdir()
+            except OSError:
+                pass
+    marker = STRATUS_PROD_STATE / "auto-started" / urllib.parse.quote(str(path), safe="")
+    marker.unlink(missing_ok=True)
+
+
+def sweep_repo(repo: Path, args: argparse.Namespace, cwds: list[str] | None, sessions: list[Path]) -> list[Outcome]:
+    git(repo, "fetch", "--prune", "--quiet", "origin", timeout=300)
+    git(repo, "worktree", "prune")
+    base = default_branch(repo)
+    outcomes: list[Outcome] = []
+    cutoff = time.time() - args.idle_hours * 3600
+    reviews: dict[str, ReviewState] = {}
+
+    for wt in list_worktrees(repo):
+        outcome = Outcome(repo, wt)
+        outcomes.append(outcome)
+        if wt.is_main or wt.path.name == "main" or wt.branch == base:
+            outcome.reason = "main checkout"
+            continue
+        if not wt.path.exists():
+            outcome.reason = "path missing (git worktree prune will drop it)"
+            continue
+        if (wt.path / ".eir").exists():
+            outcome.reason = "holds Eir run state (.eir)"
+            continue
+        git_activity = last_git_activity(wt.path)  # before any git command runs in it
+        status = git(wt.path, "status", "--porcelain").stdout.strip()
+        if status:
+            outcome.reason = f"{len(status.splitlines())} uncommitted or untracked file(s)"
+            continue
+        landed, why = landed_reason(repo, wt, base, reviews)
+        if not landed:
+            outcome.reason = why
+            continue
+        prefix = f"{wt.path}/"
+        if cwds is None:
+            outcome.reason = f"{why}, but running processes could not be checked (lsof failed)"
+            continue
+        if any(cwd == str(wt.path) or cwd.startswith(prefix) for cwd in cwds):
+            outcome.reason = f"{why}, but a process is running in it"
+            continue
+        if git_activity > cutoff:
+            outcome.reason = f"{why}, but git touched it in the last {args.idle_hours}h"
+            continue
+        if mentioned_in_recent_sessions(wt.path, sessions):
+            outcome.reason = f"{why}, but a pi session from the last {args.idle_hours}h mentions it"
+            continue
+
+        outcome.reason = why
+        if args.dry_run:
+            outcome.notes.append("would remove")
+            continue
+        # Each worktree gets its own fsmonitor daemon (core.fsmonitor=true), which
+        # outlives the worktree unless stopped first.
+        git(wt.path, "fsmonitor--daemon", "stop", timeout=30)
+        removal = git(repo, "worktree", "remove", str(wt.path), timeout=600)
+        if removal.returncode != 0:
+            outcome.reason = f"{why}, but git worktree remove failed: {removal.stderr.strip()[:200]}"
+            continue
+        outcome.removed = True
+        drop_stratus_prod_state(wt.path)
+        if wt.branch is None:
+            continue
+        # Squash merges are not ancestors, so -d would refuse; landed_reason proved the work is in.
+        deleted = git(repo, "branch", "-D", wt.branch)
+        outcome.notes.append(
+            f"deleted branch {wt.branch}" if deleted.returncode == 0 else f"kept branch {wt.branch}"
+        )
+    return outcomes
+
+
+FSMONITOR_GITDIR = re.compile(r"/(\.git|\.bare)(/worktrees/[^/]+)?$")
+
+
+def stop_orphan_fsmonitor_daemons(dry_run: bool) -> int:
+    """Stop git fsmonitor daemons whose worktree is gone, plus duplicates. Returns the count."""
+    found = run(["pgrep", "-f", "fsmonitor--daemon run"], timeout=30).stdout.split()
+    seen: set[str] = set()
+    doomed: list[str] = []
+    for pid in found:
+        names = [
+            line[1:]
+            for line in run(["lsof", "-p", pid, "-Fn"], timeout=30).stdout.splitlines()
+            if line.startswith("n")
+        ]
+        # The daemon holds its git dir open: .git, .bare, or <one of those>/worktrees/<name>.
+        # Match the directory itself, not files inside it (lock files come and go).
+        gitdirs = [n for n in names if FSMONITOR_GITDIR.search(n)]
+        if not gitdirs:
+            continue  # still starting up, or unknown: leave it alone
+        gitdir = max(gitdirs, key=len)
+        if not Path(gitdir).is_dir() or gitdir in seen:
+            doomed.append(pid)
+        else:
+            seen.add(gitdir)
+    if not dry_run and doomed:
+        run(["kill", *doomed], timeout=30)
+    return len(doomed)
+
+
+def refresh_stratus_main(dry_run: bool) -> str:
+    """Fast-forward the Stratus main checkout; return one report line."""
+    repo = STRATUS_MAIN
+    if not (repo / ".git").exists():
+        return f"- `{repo}`: not found"
+    fetch = git(repo, "fetch", "-q", "origin", "staging", timeout=300)
+    if fetch.returncode != 0:
+        return f"- `{repo}`: fetch failed: {fetch.stderr.strip()[:200]}"
+    branch = git(repo, "branch", "--show-current").stdout.strip()
+    behind = git(repo, "rev-list", "--count", "HEAD..origin/staging").stdout.strip() or "?"
+    if behind == "0":
+        return f"- `{repo}`: up to date with origin/staging"
+    dirty = [line for line in git(repo, "status", "--porcelain").stdout.splitlines() if line]
+    if branch != "staging" or dirty:
+        why = f"on {branch or 'detached HEAD'}" if branch != "staging" else f"{len(dirty)} uncommitted file(s)"
+        return f"- **Needs you**: `{repo}` is {behind} commits behind origin/staging and {why}, so sessions started there load stale repo skills"
+    if dry_run:
+        return f"- `{repo}`: would fast-forward {behind} commits"
+    merge = git(repo, "merge", "-q", "--ff-only", "origin/staging", timeout=300)
+    if merge.returncode != 0:
+        return f"- **Needs you**: `{repo}` fast-forward failed: {merge.stderr.strip()[:200]}"
+    return f"- `{repo}`: fast-forwarded {behind} commits to origin/staging"
+
+
+def free_gb() -> float:
+    usage = shutil.disk_usage(HOME)
+    return usage.free / 1024**3
+
+
+def write_report(outcomes: list[Outcome], args: argparse.Namespace, freed_gb: float) -> Path:
+    if args.dry_run:
+        report = Path(tempfile.gettempdir()) / "worktree-sweep-dry-run.md"
+    else:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        report = STATE_DIR / f"{dt.date.today().isoformat()}.md"
+    removed = [o for o in outcomes if o.removed or "would remove" in o.notes]
+    kept = [o for o in outcomes if o not in removed and o.reason not in ("main checkout",)]
+    verb = "Would remove" if args.dry_run else "Removed"
+    lines = [
+        f"# Worktree sweep {dt.datetime.now().strftime('%Y-%m-%d %H:%M')}{' (dry run)' if args.dry_run else ''}",
+        "",
+        f"{verb} {len(removed)} worktree(s); kept {len(kept)}. Free disk: {free_gb():.0f} GB"
+        + (f" ({freed_gb:+.1f} GB)" if not args.dry_run else "")
+        + ".",
+    ]
+    if _GITLAB_AUTH_OK is False:
+        lines += [
+            "",
+            "> **Warning:** `glab` auth for `gitlab.cfdata.org` failed (token expired or missing) — GitLab MR lookups were skipped. Run `glab auth login --hostname gitlab.cfdata.org`.",
+        ]
+    lines += [
+        "",
+        f"## {verb}",
+        "",
+    ]
+    lines += [
+        f"- `{o.worktree.path}` ({o.worktree.branch or 'detached'}): {o.reason}" + "".join(f"; {n}" for n in o.notes)
+        for o in removed
+    ] or ["- none"]
+    lines += ["", "## Kept", ""]
+    lines += [f"- `{o.worktree.path}` ({o.worktree.branch or 'detached'}): {o.reason}" for o in kept] or ["- none"]
+    report.write_text("\n".join(lines) + "\n")
+    return report
+
+
+def notify(message: str) -> None:
+    run(["osascript", "-e", f'display notification "{message}" with title "Worktree sweep"'], timeout=10)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--dry-run", action="store_true", help="report what would be removed, change nothing")
+    parser.add_argument("--idle-hours", type=int, default=DEFAULT_IDLE_HOURS)
+    args = parser.parse_args()
+
+    before = free_gb()
+    cwds = process_cwds()
+    sessions = recent_session_texts(args.idle_hours)
+    outcomes: list[Outcome] = []
+    for repo in find_repos():
+        try:
+            outcomes += sweep_repo(repo, args, cwds, sessions)
+        except subprocess.TimeoutExpired as error:
+            print(f"worktree-sweep: {repo}: timed out ({error.cmd})", file=sys.stderr)
+    orphans = stop_orphan_fsmonitor_daemons(args.dry_run)
+    main_checkout = refresh_stratus_main(args.dry_run)
+    freed = free_gb() - before
+    report = write_report(outcomes, args, freed)
+    with report.open("a") as handle:
+        handle.write(f"\n## Stratus main checkout\n\n{main_checkout}\n")
+    if orphans:
+        with report.open("a") as handle:
+            verb = "Would stop" if args.dry_run else "Stopped"
+            handle.write(f"\n{verb} {orphans} orphaned git fsmonitor daemon(s).\n")
+    removed = sum(1 for o in outcomes if o.removed)
+    print(report.read_text())
+    if not args.dry_run and removed:
+        notify(f"Removed {removed} merged worktree(s), freed {freed:.1f} GB. Report: {report.name}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

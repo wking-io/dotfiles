@@ -1,0 +1,985 @@
+#!/usr/bin/env bash
+# stratus-prod: run `pnpm prod` (local Dash build proxied to production) for a
+# Stratus worktree on a stable per-worktree port, in its own Rex tab.
+#
+# Usage:
+#   stratus-prod [WORKTREE_DIR]   start (or report) the server for a worktree (default: cwd's worktree)
+#   stratus-prod --static [DIR]   build the worktree's Dash once and serve the build (for screenshots)
+#   stratus-prod --review [DIR]   dev server in Stratus's own `pnpm prod` mode (bundled), for a human reviewer
+#   DASH_MSW=true stratus-prod [--review] [DIR]   same, with the MSW mock-scenario toolbar (`pnpm prod:msw`)
+#   stratus-prod --rebuild [DIR]  rebuild a running static server's files in place (keeps the session)
+#   stratus-prod --stop [DIR]     stop the server for a worktree and close its Rex tab
+#   stratus-prod --status         every running server: port, memory, browsers, pi sessions, age
+#   stratus-prod --reap           stop idle or oversized servers (run every 10 min by launchd)
+#   stratus-prod --auth-report [DATE]  sign-in events per server that day (expiries, renewals, logouts)
+#   stratus-prod --list           show assigned ports and whether each server is listening
+#   stratus-prod --port [DIR]     print the assigned port for a worktree
+#   stratus-prod --url [DIR]      print https://localhost:<port> for a worktree
+#   stratus-prod --config-path [DIR]  print the Vite config it would use (relative to src/apps/dash)
+#
+# Memory: dev servers run Vite unbundled (see vite_config_for), which stayed at
+# about 4 GB in testing; Stratus's bundled dev mode grew to 20-44 GB. Servers still start only on request (the
+# pi extension no longer auto-starts them), at most STRATUS_PROD_MAX dev servers run at
+# once (default 3, counting servers started by hand too), and starting one past
+# the cap first stops an idle one. A server is idle when no browser is
+# connected, no pi process works in its worktree, and it is older than
+# STRATUS_PROD_IDLE_MINUTES (default 30). --reap stops idle servers and any
+# server above STRATUS_PROD_MAX_GB (default 10) with no browser connected (review
+# servers only after STRATUS_PROD_IDLE_MINUTES without one). It
+# also stops abandoned servers: no browser for STRATUS_PROD_ABANDONED_HOURS
+# (default 4), even with a pi session open in the worktree (a pi session left
+# open kept one alive 42 h at 6 GB).
+# --reap also stops strays that outlive their agents (see reap_strays): orphan
+# `node /tmp/...` scripts older than STRATUS_PROD_STRAY_NODE_HOURS (default 2),
+# and debug Chromes (--remote-debugging-port; Google Chrome or Playwright's
+# Chrome for Testing) launched from ~/Developer that are
+# older than STRATUS_PROD_STRAY_CHROME_HOURS (default 12) with no CDP client and
+# no pi process in their worktree. A box-shared debug Chrome ran 5 days and was
+# 40% of the day's memory (retro R-20261109-4). Its profile stays on disk.
+# Sign-in logging: servers run with STRATUS_AUTH_DEBUG=true, and their proxy,
+# vses2 and auth-debug lines are copied with timestamps to
+# ~/.local/state/stratus-prod/auth/<date>.log (kept 14 days; no cookie values,
+# the proxy logs only where each cookie came from). --auth-report summarizes them.
+# Servers report a normal Chrome User-Agent even to headless agent browsers, so
+# one agent cannot log everyone out (see vite_config_for).
+# Each server locks the installed Chrome's major version into that User-Agent at
+# start and records it in ~/.local/state/stratus-prod/servers/<port>.json, with
+# the env it started with. When Chrome updates, servers started before it send
+# the old User-Agent and end the shared session for all (157 -> 158 on
+# 2026-11-18: 25 expiries in 15 min). --reap, which launchd also runs when
+# Chrome's Info.plist changes, restarts those servers in their Rex tab's session
+# on the same port, mode and env (see restart_after_chrome_update); --status
+# marks them with "!".
+# STRATUS_PROD_BUNDLED=1 keeps Stratus's bundled dev mode (experimental.bundledDev)
+# for debugging bundling itself; prefer --static for chunk-ordering bugs.
+# Unbundled mode differs from `pnpm prod`: Vite serves each source file as is,
+# so code that calls require() at runtime throws "require is not defined"
+# (worldGeoJson.ts, createChartLibraryComponent.tsx; 2026-11-13). --review runs
+# the dev server the way `pnpm prod` does (bundled, Stratus's config unchanged,
+# HMR on), for URLs handed to a human. It keeps only the User-Agent and logout
+# guards below, shows MODE review in --status, and counts toward
+# STRATUS_PROD_MAX with the dev servers. Expect 20-44 GB as routes are opened.
+# STRATUS_PROD_LEAN=1 (bundled mode only) serves without dev source maps.
+# Static mode (--static) runs `vite build` in the foreground, then serves the
+# output with `vite preview` on the same port, with the same production proxy,
+# cookie sync, Access token and Chrome User-Agent as dev mode (see
+# static_config_for). No HMR: after editing files, run --rebuild. Static
+# servers have their own cap, STRATUS_PROD_MAX_STATIC (default 6), because
+# they stay under 1 GB; STRATUS_PROD_MAX counts dev servers only (a box tab
+# waited an hour for a shared slot, retro R-20261105-3). They show MODE static
+# in --status, and --reap treats them like dev servers. Measured 2026-11-05 on the main checkout
+# (staging 9c39be3df8d), same 20-page Burrito Bot crawl: static built in 28-33 s
+# (build peak ~9 GB footprint) and the server went 207 MB -> 341 MB peak; the
+# dev server went 573 MB -> 42 GB.
+#
+# Ports live in ~/.local/state/stratus-prod/ports.json. The main checkout keeps
+# 7445 (the Vite default); worktrees get the next free port above the highest
+# assigned one. Rex tabs are named "prod:<worktree-basename>".
+set -euo pipefail
+
+# launchd (--reap) starts with a bare PATH.
+export PATH="$HOME/.local/bin:$HOME/.local/share/vite-plus/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+
+MAIN_CHECKOUT="${STRATUS_MAIN:-$HOME/Developer/work/stratus}"
+STATE_DIR="$HOME/.local/state/stratus-prod"
+PORTS_FILE="$STATE_DIR/ports.json"
+LOCK_DIR="$STATE_DIR/ports.lock"
+REAP_LOG="$STATE_DIR/reap.log"
+BASE_PORT=7445
+PORT_RANGE=100
+MAX_SERVERS="${STRATUS_PROD_MAX:-3}"
+MAX_STATIC="${STRATUS_PROD_MAX_STATIC:-6}"
+IDLE_MINUTES="${STRATUS_PROD_IDLE_MINUTES:-30}"
+MAX_GB="${STRATUS_PROD_MAX_GB:-10}"
+HARD_MAX_GB="${STRATUS_PROD_HARD_MAX_GB:-14}"
+RECYCLE_HOURS="${STRATUS_PROD_RECYCLE_HOURS:-4}"
+ABANDONED_HOURS="${STRATUS_PROD_ABANDONED_HOURS:-4}"
+LAST_BROWSER_DIR="$STATE_DIR/last-browser"
+STRAY_NODE_HOURS="${STRATUS_PROD_STRAY_NODE_HOURS:-2}"
+STRAY_CHROME_HOURS="${STRATUS_PROD_STRAY_CHROME_HOURS:-12}"
+AUTH_LOG_DIR="${STRATUS_PROD_AUTH_LOG_DIR:-$STATE_DIR/auth}"
+SERVERS_DIR="$STATE_DIR/servers"
+REX_BUNDLED="$HOME/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex"
+
+mkdir -p "$STATE_DIR"
+[ -f "$PORTS_FILE" ] || echo '{}' >"$PORTS_FILE"
+
+die() { echo "stratus-prod: $*" >&2; exit 1; }
+rex_cli() { if command -v rex >/dev/null; then rex "$@"; else "$REX_BUNDLED" "$@"; fi; }
+
+# Rex sets REX_BLOCK (not REX_SESSION) in windows started via `rex window new`.
+# Resolve the current session from REX_BLOCK when REX_SESSION is unset.
+require_rex_session() {
+  if [ -z "${REX_SESSION:-}" ] && [ -n "${REX_BLOCK:-}" ]; then
+    REX_SESSION=$(rex_cli window ls --json 2>/dev/null | jq -r '.session_id // empty')
+  fi
+  [ -n "${REX_SESSION:-}" ] || die "REX_SESSION is not set; run inside Rex"
+}
+
+worktree_root() {
+  git -C "${1:-.}" rev-parse --show-toplevel 2>/dev/null || die "not a git worktree: ${1:-.}"
+}
+
+# lsof exits 1 when nothing matches; under pipefail that would abort callers.
+listener_pid() {
+  { lsof -nP -iTCP:"$1" -sTCP:LISTEN -t 2>/dev/null || true; } | head -1
+}
+
+listener_cwd() {
+  local pid
+  pid=$(listener_pid "$1")
+  [ -n "$pid" ] || return 1
+  lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p'
+}
+
+# Every running Dash dev server, however it was started: "port pid worktree".
+dev_servers() {
+  local port pid cwd
+  for port in $(lsof -nP -iTCP -sTCP:LISTEN 2>/dev/null | awk '$1 == "node" {sub(/.*:/, "", $9); print $9}' | sort -un); do
+    [ "$port" -ge "$BASE_PORT" ] && [ "$port" -lt $((BASE_PORT + PORT_RANGE)) ] || continue
+    pid=$(listener_pid "$port")
+    cwd=$(lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p')
+    case "$cwd" in */src/apps/dash) echo "$port $pid ${cwd%/src/apps/dash}" ;; esac
+  done
+  # The loop's last test can be false; with pipefail that would abort `dev_servers | while`.
+  return 0
+}
+
+# Physical footprint in MB, including compressed and swapped memory (ps RSS misses those).
+memory_mb() {
+  top -l 1 -pid "$1" -stats mem 2>/dev/null | tail -1 | awk '
+    /G/ { sub(/[G+-]+$/, ""); printf "%d", $1 * 1024; next }
+    /M/ { sub(/[M+-]+$/, ""); printf "%d", $1; next }
+    { printf "0" }'
+}
+
+# Open connections from browsers (the HMR websocket stays open while a tab shows the page).
+browser_connections() {
+  local port="$1" server_pid="$2"
+  { lsof -nP -iTCP:"$port" -sTCP:ESTABLISHED 2>/dev/null || true; } | awk -v s="$server_pid" 'NR > 1 && $2 != s' | wc -l | tr -d ' '
+}
+
+pi_sessions_in() {
+  local dir="$1" pids
+  pids=$(pgrep -x pi | paste -sd, -)
+  [ -n "$pids" ] || { echo 0; return; }
+  lsof -a -d cwd -Fn -p "$pids" 2>/dev/null | sed -n 's/^n//p' | grep -c -e "^$dir\$" -e "^$dir/" || true
+}
+
+age_minutes() {
+  ps -o etime= -p "$1" | awk '{
+    n = split($1, t, /[-:]/)
+    if (n == 4) m = t[1] * 1440 + t[2] * 60 + t[3]
+    else if (n == 3) m = t[1] * 60 + t[2]
+    else m = t[1]
+    print int(m) }'
+}
+
+is_idle() {
+  local port="$1" pid="$2" dir="$3"
+  [ "$(browser_connections "$port" "$pid")" -eq 0 ] &&
+    [ "$(pi_sessions_in "$dir")" -eq 0 ] &&
+    [ "$(age_minutes "$pid")" -ge "$IDLE_MINUTES" ]
+}
+
+# Minutes since a browser was last connected (or since the server started, if
+# later). --reap records the last time it saw a browser in $LAST_BROWSER_DIR/<port>.
+minutes_without_browser() {
+  local port="$1" pid="$2" now started seen
+  now=$(date +%s)
+  started=$((now - $(age_minutes "$pid") * 60))
+  seen=$(stat -f %m "$LAST_BROWSER_DIR/$port" 2>/dev/null || echo 0)
+  [ "$seen" -gt "$started" ] || seen=$started
+  echo $(((now - seen) / 60))
+}
+
+# Two pi sessions can start at once; serialize port assignment with mkdir.
+with_ports_lock() {
+  local tries=0
+  until mkdir "$LOCK_DIR" 2>/dev/null; do
+    tries=$((tries + 1))
+    # Assignment takes milliseconds; a lock held for 5 s belongs to a crashed run.
+    if [ $tries -gt 50 ]; then rmdir "$LOCK_DIR" 2>/dev/null || true; tries=0; fi
+    sleep 0.1
+  done
+  local status=0
+  "$@" || status=$?
+  rmdir "$LOCK_DIR" 2>/dev/null || true
+  return $status
+}
+
+assign_port() {
+  local dir="$1" port
+  port=$(jq -r --arg d "$dir" '.[$d] // empty' "$PORTS_FILE")
+  if [ -z "$port" ]; then
+    # A server started by hand (`--port 7446`) for this worktree keeps its port.
+    # Read all input: an early `exit` makes dev_servers die of SIGPIPE (141) under pipefail.
+    port=$(dev_servers | awk -v d="$dir" '$3 == d && !found {print $1; found = 1}')
+    if [ -z "$port" ] && [ "$dir" = "$MAIN_CHECKOUT" ]; then
+      port=$BASE_PORT
+    elif [ -z "$port" ]; then
+      port=$(jq -r --argjson b "$BASE_PORT" '([.[]] + [$b]) | max + 1' "$PORTS_FILE")
+      # Skip ports something else already listens on (stray previews, other tools).
+      while [ -n "$(listener_pid "$port")" ]; do port=$((port + 1)); done
+    fi
+    jq --arg d "$dir" --argjson p "$port" '.[$d] = $p' "$PORTS_FILE" >"$PORTS_FILE.tmp"
+    mv "$PORTS_FILE.tmp" "$PORTS_FILE"
+  fi
+  echo "$port"
+}
+
+port_for() { with_ports_lock assign_port "$1"; }
+
+all_worktrees() {
+  git -C "$MAIN_CHECKOUT" worktree list --porcelain | sed -n 's/^worktree //p'
+}
+
+close_prod_tabs() {
+  local name="$1" port="$2" session window_ids
+  # Best effort: Rex may not be running (launchd runs --reap without it).
+  for session in $({ rex_cli --autostart=false ls --json 2>/dev/null || echo '{"sessions":[]}'; } | jq -r '.sessions[].session_id'); do
+    # Tabs this script opens are "prod:<worktree>"; hand-made ones often end in "-<port>".
+    window_ids=$({ rex_cli window ls -s "$session" --json 2>/dev/null || echo '{"windows":[]}'; } | jq -r --arg n "$name" --arg p "-$port" '
+      .windows[]
+      | select(.label == $n or ([.label] + [.layers[].blocks[]?.label] | any(startswith("prod") and endswith($p))))
+      | .window_id')
+    # shellcheck disable=SC2086
+    [ -z "$window_ids" ] || rex_cli window close -s "$session" $window_ids >/dev/null 2>&1 || true
+  done
+}
+
+stop_server() {
+  local port="$1" pid="$2" dir="$3" parent
+  parent=$(ps -o ppid= -p "$pid" | tr -d ' ')
+  # The parent is dev-wrapper.mjs; stop it too so it does not linger.
+  # Not `| grep -q`: grep exits at the first match, and under pipefail a SIGPIPE to ps reads as no match.
+  if [[ "$(ps -o command= -p "$parent" 2>/dev/null || true)" == *dev-wrapper.mjs* ]]; then
+    kill "$parent" 2>/dev/null || true
+  fi
+  kill "$pid" 2>/dev/null || true
+  close_prod_tabs "prod:$(basename "$dir")" "$port"
+}
+
+stop_one() {
+  local dir line
+  dir=$(worktree_root "$1")
+  # Read all input: an early `exit` makes dev_servers die of SIGPIPE (141) under pipefail.
+  line=$(dev_servers | awk -v d="$dir" '$3 == d && !found {print; found = 1}')
+  if [ -n "$line" ]; then
+    # shellcheck disable=SC2086
+    stop_server $line
+    echo "prod:$(basename "$dir") stopped (port ${line%% *})"
+  else
+    echo "prod:$(basename "$dir") not running"
+    close_prod_tabs "prod:$(basename "$dir")" "$(jq -r --arg d "$dir" '.[$d] // 0' "$PORTS_FILE")"
+  fi
+}
+
+# dev_servers lines for one mode (dev or static). Review servers count as dev.
+servers_in_mode() {
+  local m
+  dev_servers | while read -r p q d; do
+    m=$(server_mode "$q")
+    [ "$m" = review ] && m=dev
+    [ "$m" = "$1" ] && echo "$p $q $d"
+  done
+  return 0
+}
+
+cap_for() { if [ "$1" = static ]; then echo "$MAX_STATIC"; else echo "$MAX_SERVERS"; fi; }
+
+# Stop idle servers of one mode, oldest first, until fewer than that mode's cap
+# run. Prints what it stopped.
+make_room() {
+  local mode="$1" cap port pid dir
+  cap=$(cap_for "$mode")
+  while [ "$(servers_in_mode "$mode" | wc -l | tr -d ' ')" -ge "$cap" ]; do
+    read -r port pid dir < <(
+      servers_in_mode "$mode" | while read -r p q d; do
+        is_idle "$p" "$q" "$d" && echo "$(age_minutes "$q") $p $q $d"
+      done | sort -rn | sed -n '1s/^[^ ]* //p'
+    ) || return 1
+    [ -n "${port:-}" ] || return 1
+    stop_server "$port" "$pid" "$dir"
+    echo "stopped idle prod:$(basename "$dir") (port $port) to stay under $cap $mode servers"
+    sleep 1
+  done
+}
+
+# Every server starts through a wrapper config, written to .vite-cache (git-ignored;
+# not under node_modules, where Vite loads configs as dependencies, which used
+# 5.4 GB and stalled reloads in testing). The wrapper:
+#   - Always replaces the User-Agent with your installed Google Chrome's (Chrome's
+#     fixed reduced form, e.g. ".. Chrome/156.0.0.0 Safari/537.36") before the
+#     proxy sees it, so headless and Playwright browsers match your real one. Production ties the vses2 session to the User-Agent (UI-7561),
+#     the proxy locks the first User-Agent it sees, and every server shares the one
+#     session from your Chrome profile. A headless agent browser arriving first
+#     made one server send that session as HeadlessChrome, which logged out every
+#     server and dash.cloudflare.com itself (2026-11-04).
+#   - Turns off Stratus's bundled dev mode (experimental.bundledDev) unless
+#     STRATUS_PROD_BUNDLED=1. In bundled mode Rolldown's dev engine keeps 0.5-5 GB
+#     of native memory (mimalloc, shown by vmmap as "IOAccelerator") for each
+#     route first opened, and never frees it, not even after a full GC. An
+#     11-page crawl reached 29-36 GB bundled and stayed flat at 4.1 GB unbundled
+#     (2026-11-05; rolldown 1.2.14, issues rolldown#10984 and #11189). See
+#     ~/.pi/agent/rex-orchestration/briefs/vite-native-memory-findings.md.
+#   - With STRATUS_PROD_LEAN=1 (bundled mode only), serves without dev source
+#     maps, which halved bundled growth in that crawl.
+#   - Answers `DELETE /api/v4/user/sessions/current` itself with a 204 unless
+#     STRATUS_PROD_ALLOW_LOGOUT=1. Stratus's proxy forwards that logout with the
+#     vses2 it synced from your Chrome profile, which ends your real session on
+#     every server and on dash.cloudflare.com. Pages such as /login/apple send it
+#     on load: an agent's headless capture of that page signed out six servers
+#     and made you sign in again (2026-11-06 10:23).
+# TypeScript for the `matchChromeUserAgent` and `blockProductionLogout` plugins
+# both wrapper configs use.
+installed_chrome_major() {
+  defaults read "/Applications/Google Chrome.app/Contents/Info" CFBundleShortVersionString 2>/dev/null | cut -d. -f1 || true
+}
+
+user_agent_plugin_source() {
+  local chrome_major user_agent=""
+  chrome_major=$(installed_chrome_major)
+  if [ -n "$chrome_major" ]; then
+    user_agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$chrome_major.0.0.0 Safari/537.36"
+  fi
+  cat <<PLUGIN
+// Your installed Google Chrome's User-Agent; empty if Chrome was not found.
+const chromeUserAgent = '$user_agent';
+
+const useChromeUserAgent = server => {
+  server.middlewares.use((req, _res, next) => {
+    const userAgent = req.headers['user-agent'];
+    if (chromeUserAgent) {
+      req.headers['user-agent'] = chromeUserAgent;
+    } else if (userAgent?.includes('HeadlessChrome/')) {
+      req.headers['user-agent'] = userAgent.replace('HeadlessChrome/', 'Chrome/');
+    }
+    next();
+  });
+};
+
+const matchChromeUserAgent = {
+  name: 'stratus-prod-match-chrome-user-agent',
+  // Middleware added in these hooks runs before Vite's proxy, which locks the first User-Agent.
+  configureServer: useChromeUserAgent,
+  configurePreviewServer: useChromeUserAgent
+};
+
+const allowProductionLogout = '${STRATUS_PROD_ALLOW_LOGOUT:-0}' === '1';
+
+const answerLogoutLocally = server => {
+  server.middlewares.use((req, res, next) => {
+    const pathname = (req.url ?? '').split('?')[0];
+    if (allowProductionLogout || req.method !== 'DELETE' || pathname !== '/api/v4/user/sessions/current') {
+      return next();
+    }
+    // "proxy:" puts this line in the stratus-prod sign-in log.
+    console.log('proxy: stratus-prod blocked a logout; your session stays signed in (STRATUS_PROD_ALLOW_LOGOUT=1 allows it)');
+    res.statusCode = 204;
+    res.end();
+  });
+};
+
+const blockProductionLogout = {
+  name: 'stratus-prod-block-production-logout',
+  configureServer: answerLogoutLocally,
+  configurePreviewServer: answerLogoutLocally
+};
+PLUGIN
+}
+
+# vite_config_for DIR [review]: review writes vite.review.mts, bundled, with no lean plugin.
+vite_config_for() {
+  local dir="$1" mode="${2:-dev}" wrapper_dir lean_plugin="" bundled_dev=false file=vite.local.mts
+  wrapper_dir="$dir/src/apps/dash/.vite-cache/stratus-prod"
+  mkdir -p "$wrapper_dir"
+  if [ "$mode" = review ]; then
+    bundled_dev=true file=vite.review.mts
+  else
+    if [ "${STRATUS_PROD_LEAN:-0}" = 1 ]; then
+      lean_plugin="{ name: 'stratus-prod-no-dev-sourcemap', outputOptions: options => ({ ...options, sourcemap: false }) },"
+    fi
+    if [ "${STRATUS_PROD_BUNDLED:-0}" = 1 ]; then bundled_dev=true; fi
+  fi
+  cat >"$wrapper_dir/$file" <<WRAPPER
+// Written by ~/.local/bin/stratus-prod; see vite_config_for there for why.
+import { defineConfig, mergeConfig } from 'vite';
+import devConfig from '../../vite/vite.dev.mts';
+
+$(user_agent_plugin_source)
+
+export default defineConfig(async env => {
+  const base = typeof devConfig === 'function' ? await devConfig(env) : devConfig;
+  const merged = mergeConfig(base, {
+    plugins: [matchChromeUserAgent, blockProductionLogout, ${lean_plugin}]
+  });
+  merged.experimental = { ...merged.experimental, bundledDev: ${bundled_dev} };
+  return merged;
+});
+WRAPPER
+  rm -f "$wrapper_dir/vite.lean.mts"
+  echo ".vite-cache/stratus-prod/$file"
+}
+
+# Static mode writes two more wrapper configs next to vite.local.mts:
+#   - vite.static-build.mts: Stratus's production build (vite/vite.build.mts),
+#     without source maps, but with dev mode's browser defines (.envrc.json
+#     "development": NODE_ENV, GATES_ENV, Sentry off, ...), so the page shows the
+#     same gates and dev-only UI as dev mode, and errors on localhost stay out of
+#     production Sentry.
+#   - vite.static.mts: Stratus's `vite preview` config (vite/vite.preview.mts,
+#     used by `pnpm preview:vite`), which already adds the production proxy,
+#     Access token and cookie sync, plus the same User-Agent plugin as dev mode.
+# Builds go to $STATIC_OUT_DIR.next and replace $STATIC_OUT_DIR when done.
+# `vite preview` reads files from disk per request, so --rebuild needs no restart.
+STATIC_OUT_DIR=.vite-cache/stratus-prod/dist
+
+static_config_for() {
+  local dir="$1" wrapper_dir
+  wrapper_dir="$dir/src/apps/dash/.vite-cache/stratus-prod"
+  mkdir -p "$wrapper_dir"
+  cat >"$wrapper_dir/vite.static-build.mts" <<WRAPPER
+// Written by ~/.local/bin/stratus-prod; see static_config_for there for why.
+import { defineConfig, mergeConfig } from 'vite';
+import { makeEnvrcDefineConfig } from '../../vite/makeEnvrcDefineConfig';
+import { makeBuildConfig } from '../../vite/vite.build.mts';
+
+export default defineConfig(() =>
+  mergeConfig(makeBuildConfig('production'), {
+    define: { __DEV__: true, ...makeEnvrcDefineConfig('development') },
+    build: { sourcemap: false }
+  })
+);
+WRAPPER
+  cat >"$wrapper_dir/vite.static.mts" <<WRAPPER
+// Written by ~/.local/bin/stratus-prod; see static_config_for there for why.
+import { defineConfig, mergeConfig } from 'vite';
+import { makePreviewConfig } from '../../vite/vite.preview.mts';
+
+$(user_agent_plugin_source)
+
+export default defineConfig(async () =>
+  mergeConfig(await makePreviewConfig(), {
+    build: { outDir: '$STATIC_OUT_DIR' },
+    plugins: [matchChromeUserAgent, blockProductionLogout]
+  })
+);
+WRAPPER
+}
+
+# Static servers are `vite preview` processes started with vite.static.mts.
+is_static_server() {
+  [[ "$(ps -o command= -p "$1" 2>/dev/null || true)" == *vite.static.mts* ]]
+}
+
+is_review_server() {
+  [[ "$(ps -o command= -p "$1" 2>/dev/null || true)" == *vite.review.mts* ]]
+}
+
+server_mode() {
+  if is_static_server "$1"; then echo static; elif is_review_server "$1"; then echo review; else echo dev; fi
+}
+
+# Builds the worktree's Dash into $STATIC_OUT_DIR in the foreground. The full
+# output goes to $STATE_DIR/builds/<worktree>.log; on failure its tail is shown.
+build_static() {
+  local dir="$1" app log node_bin started status=0
+  app="$dir/src/apps/dash"
+  log="$STATE_DIR/builds/$(basename "$dir").log"
+  node_bin=$(command -v node)
+  mkdir -p "$STATE_DIR/builds"
+  static_config_for "$dir"
+  echo "building $(basename "$dir") (a few minutes; log: $log)"
+  started=$(date +%s)
+  # Same steps as Stratus's `build:staging:local-evidence`: bake the nav without
+  # network (--ensure), then build. MEDIC_SKIP_BUILD_GRAPH=1 skips the Medic
+  # route analysis, as `verify:production-assets` does.
+  (
+    cd "$app" &&
+      rm -rf "$STATIC_OUT_DIR.next" &&
+      "$node_bin" ci-scripts/universal-nav/bake-peer-nav.mjs --ensure &&
+      NODE_ENV=production MEDIC_SKIP_BUILD_GRAPH=1 NODE_OPTIONS=--max_old_space_size=8192 \
+        "$node_bin" node_modules/vite/bin/vite.js build --config .vite-cache/stratus-prod/vite.static-build.mts \
+        --mode production --outDir "$STATIC_OUT_DIR.next" --emptyOutDir &&
+      rm -rf "$STATIC_OUT_DIR.old" &&
+      { [ ! -e "$STATIC_OUT_DIR" ] || mv "$STATIC_OUT_DIR" "$STATIC_OUT_DIR.old"; } &&
+      mv "$STATIC_OUT_DIR.next" "$STATIC_OUT_DIR" &&
+      rm -rf "$STATIC_OUT_DIR.old"
+  ) >"$log" 2>&1 || status=$?
+  if [ $status -ne 0 ]; then
+    tail -40 "$log" >&2
+    die "build failed for $(basename "$dir") (exit $status; full log: $log)"
+  fi
+  echo "built $(basename "$dir") in $(($(date +%s) - started))s"
+}
+
+# Runs "$@" with output shown as usual, copying sign-in lines (proxy:, vses2:,
+# auth-debug:) with a timestamp and the worktree name to $AUTH_LOG_DIR/<date>.log.
+# shellcheck disable=SC2016 # expanded later by the bash -c in start_one
+AUTH_LOG_PIPELINE='set -o pipefail; "$@" 2>&1 | perl -MPOSIX -ne '"'"'
+  BEGIN { $| = 1 }
+  print;
+  (my $line = $_) =~ s/\e\[[0-9;]*m//g;
+  if ($line =~ /\b(proxy|vses2|auth-debug):/) {
+    my @now = localtime;
+    if (open my $log, ">>", "$ENV{AUTH_LOG_DIR}/" . strftime("%Y-%m-%d", @now) . ".log") {
+      print $log strftime("%H:%M:%S", @now), " $ENV{AUTH_LOG_NAME} ", $line;
+      close $log;
+    }
+  }'"'"''
+
+auth_report() {
+  local day="${1:-$(date +%F)}" file
+  file="$AUTH_LOG_DIR/$day.log"
+  [ -f "$file" ] || { echo "stratus-prod: no sign-in log for $day ($file)"; return 0; }
+  python3 - "$file" "$day" <<'PY'
+import collections, re, sys
+path, day = sys.argv[1], sys.argv[2]
+kinds = {
+    "waited for login": "requires production authentication",
+    "session expired": "Production Dashboard session expired",
+    "refreshed": "Production authentication refreshed",
+    "refresh failed": "refresh did not complete",
+    "logout": "Production logout detected",
+    "blocked logout": "stratus-prod blocked a logout",
+}
+counts = collections.defaultdict(collections.Counter)
+timeline = []
+for line in open(path, errors="replace"):
+    parts = line.rstrip("\n").split(" ", 2)
+    if len(parts) < 3:
+        continue
+    time, server, text = parts
+    for kind, needle in kinds.items():
+        if needle in text:
+            counts[server][kind] += 1
+            if kind in ("session expired", "logout", "blocked logout", "waited for login"):
+                timeline.append((time, server, kind))
+    if "issuedVses2=true" in text:
+        counts[server]["renewed cookie"] += 1
+        timeline.append((time, server, "renewed cookie"))
+    ua = re.search(r"Locked User-Agent: (.*)", text)
+    if ua:
+        counts[server]["UA " + ("HEADLESS" if "Headless" in ua.group(1) else "ok")] += 1
+columns = ["waited for login", "session expired", "refreshed", "refresh failed", "logout", "blocked logout", "renewed cookie"]
+print(f"Sign-in events {day} ({path})\n")
+print(f"{'server':<40}" + "".join(f"{c:>17}" for c in columns))
+for server in sorted(counts):
+    print(f"{server:<40}" + "".join(f"{counts[server][c]:>17}" for c in columns))
+heads = [s for s in counts if counts[s]["UA HEADLESS"]]
+if heads:
+    print("\nHeadless User-Agent locked (should not happen with the wrapper):", ", ".join(heads))
+print("\nTimeline (expiries, logouts, logins, renewals):")
+for time, server, kind in sorted(timeline, key=lambda event: event[0])[-60:]:
+    print(f"  {time}  {kind:<17} {server}")
+PY
+}
+
+# Returns 1 when the port is free. Otherwise reports the running server and
+# returns 0 when it is this worktree's in the wanted mode, or dies.
+check_port() {
+  local dir="$1" port="$2" mode="$3" owner running
+  owner=$(listener_cwd "$port") || return 1
+  [ "$owner" = "$dir/src/apps/dash" ] || die "port $port is taken by $owner; fix $PORTS_FILE"
+  running=$(server_mode "$(listener_pid "$port")")
+  if [ "$running" != "$mode" ]; then
+    die "prod:$(basename "$dir") already runs in $running mode on port $port; stop it first with \`stratus-prod --stop $dir\`"
+  fi
+  echo "prod:$(basename "$dir") already running ($mode): https://localhost:$port/"
+}
+
+ensure_room() {
+  local mode="$1" hint
+  if ! make_room "$mode"; then
+    if [ "$mode" = static ]; then
+      echo "stratus-prod: $MAX_STATIC static servers already running and none is idle:" >&2
+      hint="raise STRATUS_PROD_MAX_STATIC"
+    else
+      echo "stratus-prod: $MAX_SERVERS dev servers already running and none is idle (dev servers use about 4 GB each, 20+ GB with STRATUS_PROD_BUNDLED=1):" >&2
+      hint="use \`stratus-prod --static\` for screenshots, which has its own cap"
+    fi
+    print_status >&2
+    die "stop one with \`stratus-prod --stop <worktree>\`, or $hint"
+  fi
+}
+
+# start_one DIR [review]
+start_one() {
+  local dir port name node_bin vite_config mode="${2:-dev}" label=""
+  dir=$(worktree_root "$1")
+  [ -d "$dir/node_modules/.pnpm" ] || die "$dir has no node_modules; run pnpm install there first"
+  port=$(port_for "$dir")
+  name="prod:$(basename "$dir")"
+
+  ! check_port "$dir" "$port" "$mode" || return 0
+  ensure_room dev
+
+  require_rex_session
+  node_bin=$(command -v node)
+  vite_config=$(vite_config_for "$dir" "$mode")
+  if [ "$mode" = review ]; then label="review, "; fi
+
+  # BROWSER=none stops Vite's `open: true` from opening a tab per server.
+  # DASH_MSW=true (as `pnpm prod:msw` sets it) turns on the MSW scenario
+  # toolbar; the Rex tab does not inherit the caller's environment.
+  # dev-wrapper runs the given command with cwd src/apps/dash. The output goes
+  # through auth_log_filter, which shows every line in the tab and copies the
+  # sign-in ones to $AUTH_LOG_DIR.
+  mkdir -p "$AUTH_LOG_DIR"
+  record_server "$dir" "$port"
+  rex_cli window new -s "$REX_SESSION" "$name" -c "$dir" --keep-open --focus=false --json -- \
+    env BROWSER=none DASH_TARGET_URL=https://dash.cloudflare.com \
+    NODE_OPTIONS=--max_old_space_size=8192 STRATUS_AUTH_DEBUG=true DASH_MSW="${DASH_MSW:-}" \
+    AUTH_LOG_DIR="$AUTH_LOG_DIR" AUTH_LOG_NAME="$(basename "$dir")" \
+    bash -c "$AUTH_LOG_PIPELINE" stratus-prod \
+    "$node_bin" src/apps/dash/vite/dev-wrapper.mjs \
+    "$node_bin" node_modules/vite/bin/vite.js --config "$vite_config" \
+    --port "$port" --strictPort \
+    | jq -r --arg n "$name" --arg p "$port" --arg l "$label" '"\($n) started (\($l)block \(.block_ids[0])): https://localhost:\($p)/"'
+}
+
+# Static mode: build in the foreground, then serve the build from a Rex tab and
+# wait until it listens. Same environment and auth log as start_one.
+start_static() {
+  local dir port
+  dir=$(worktree_root "$1")
+  [ -d "$dir/node_modules/.pnpm" ] || die "$dir has no node_modules; run pnpm install there first"
+  port=$(port_for "$dir")
+
+  ! check_port "$dir" "$port" static || return 0
+  require_rex_session
+  # Check the cap before spending minutes on the build, and again after it.
+  ensure_room static
+  build_static "$dir"
+  ! check_port "$dir" "$port" static || return 0
+  ensure_room static
+  serve_static "$dir" "$port"
+}
+
+# Serves an already built $STATIC_OUT_DIR from a Rex tab and waits until it listens.
+serve_static() {
+  local dir="$1" port="$2" name node_bin block tries=0
+  name="prod:$(basename "$dir")"
+  node_bin=$(command -v node)
+  # Rewrites vite.static.mts with the installed Chrome's User-Agent.
+  static_config_for "$dir"
+
+  mkdir -p "$AUTH_LOG_DIR"
+  record_server "$dir" "$port"
+  block=$(rex_cli window new -s "$REX_SESSION" "$name" -c "$dir" --keep-open --focus=false --json -- \
+    env BROWSER=none DASH_TARGET_URL=https://dash.cloudflare.com \
+    STRATUS_AUTH_DEBUG=true MEDIC_SKIP_BUILD_GRAPH=1 \
+    AUTH_LOG_DIR="$AUTH_LOG_DIR" AUTH_LOG_NAME="$(basename "$dir")" \
+    bash -c "$AUTH_LOG_PIPELINE" stratus-prod \
+    "$node_bin" src/apps/dash/vite/dev-wrapper.mjs \
+    "$node_bin" node_modules/vite/bin/vite.js preview --config .vite-cache/stratus-prod/vite.static.mts \
+    --port "$port" --strictPort | jq -r '.block_ids[0]')
+  # The proxy reads Chrome cookies and the Access token at startup (~10-30 s).
+  until [ -n "$(listener_pid "$port")" ]; do
+    tries=$((tries + 1))
+    [ $tries -le 120 ] || die "$name did not start listening on $port within 2 min; see \`rex capture -b $block\`"
+    sleep 1
+  done
+  echo "$name started (static, block $block): https://localhost:$port/"
+}
+
+rebuild_static() {
+  local dir port pid
+  dir=$(worktree_root "$1")
+  port=$(port_for "$dir")
+  pid=$(listener_pid "$port")
+  if [ -n "$pid" ] && ! is_static_server "$pid"; then
+    die "prod:$(basename "$dir") runs in dev mode (HMR picks up edits); --rebuild is for --static servers"
+  fi
+  build_static "$dir"
+  if [ -n "$pid" ]; then
+    echo "reload https://localhost:$port/ to see the new build"
+  else
+    echo "no static server is running for it; start one with \`stratus-prod --static $dir\`"
+  fi
+}
+
+# record_server DIR PORT: what --reap needs to restart the server after a Chrome update.
+record_server() {
+  mkdir -p "$SERVERS_DIR"
+  rm -f "$SERVERS_DIR/$2.skipped"
+  jq -n --arg dir "$1" --arg chrome "$(installed_chrome_major)" \
+    --arg msw "${DASH_MSW:-}" --arg lean "${STRATUS_PROD_LEAN:-}" \
+    --arg bundled "${STRATUS_PROD_BUNDLED:-}" --arg logout "${STRATUS_PROD_ALLOW_LOGOUT:-}" \
+    '{dir: $dir, chrome: $chrome, env: {DASH_MSW: $msw, STRATUS_PROD_LEAN: $lean,
+      STRATUS_PROD_BUNDLED: $bundled, STRATUS_PROD_ALLOW_LOGOUT: $logout}}' >"$SERVERS_DIR/$2.json"
+}
+
+# The Chrome major a running server sends in its User-Agent; empty for servers
+# not started by stratus-prod (plain `pnpm prod` keeps the browser's own).
+locked_chrome_major() {
+  local port="$1" pid="$2" dir="$3" cmd
+  cmd=$(ps -o command= -p "$pid" 2>/dev/null || true)
+  [[ "$cmd" =~ \.vite-cache/stratus-prod/vite\.[a-z]+\.mts ]] || return 0
+  if [ "$(jq -r .dir "$SERVERS_DIR/$port.json" 2>/dev/null || true)" = "$dir" ]; then
+    jq -r .chrome "$SERVERS_DIR/$port.json"
+  else
+    # Started before servers were recorded: read the wrapper config it runs.
+    sed -nE 's/.*Chrome\/([0-9]+)\.0\.0\.0.*/\1/p' "$dir/src/apps/dash/${BASH_REMATCH[0]}" 2>/dev/null | sed -n 1p || true
+  fi
+}
+
+rex_session_with_tab() {
+  local session
+  for session in $({ rex_cli --autostart=false ls --json 2>/dev/null || echo '{"sessions":[]}'; } | jq -r '.sessions[].session_id'); do
+    if { rex_cli window ls -s "$session" --json 2>/dev/null || echo '{"windows":[]}'; } |
+      jq -e --arg n "$1" 'any(.windows[]; .label == $n)' >/dev/null; then
+      echo "$session"
+      return 0
+    fi
+  done
+}
+
+# Restart one running server in place (same port, mode, Rex tab, and recorded env).
+# Prints "restarted" or "failed to restart ..." to REAP_LOG. Returns 0 if attempted.
+restart_server_in_place() {
+  local port="$1" pid="$2" dir="$3" mode="$4" reason="$5" skip_key="${6:-}"
+  local name assigned session why record skipped note
+  name="prod:$(basename "$dir")"
+  assigned=$(jq -r --arg d "$dir" '.[$d] // empty' "$PORTS_FILE")
+  session=$(rex_session_with_tab "$name")
+  why=
+  if [ "$assigned" != "$port" ]; then
+    why="port $port is not its assigned port (${assigned:-none})"
+  elif [ -z "$session" ]; then
+    why="no Rex tab named $name to restart it in"
+  fi
+  if [ -n "$why" ]; then
+    skipped="${skip_key:-$reason}: $why"
+    if [ "$(cat "$SERVERS_DIR/$port.skipped" 2>/dev/null || true)" != "$skipped" ]; then
+      mkdir -p "$SERVERS_DIR" && echo "$skipped" >"$SERVERS_DIR/$port.skipped"
+      echo "$(date '+%F %T') cannot restart $name ($mode, port $port) for $skipped; restart it by hand" | tee -a "$REAP_LOG"
+    fi
+    return 1
+  fi
+  record="$SERVERS_DIR/$port.json"
+  [ "$(jq -r .dir "$record" 2>/dev/null || true)" = "$dir" ] || record=/dev/null
+  # A subshell, so a start that dies does not end --reap.
+  if (
+    env_of() { jq -r --arg k "$1" '.env[$k] // empty' "$record" 2>/dev/null || true; }
+    REX_SESSION=$session DASH_MSW=$(env_of DASH_MSW) STRATUS_PROD_LEAN=$(env_of STRATUS_PROD_LEAN)
+    STRATUS_PROD_BUNDLED=$(env_of STRATUS_PROD_BUNDLED) STRATUS_PROD_ALLOW_LOGOUT=$(env_of STRATUS_PROD_ALLOW_LOGOUT)
+    export REX_SESSION DASH_MSW STRATUS_PROD_LEAN STRATUS_PROD_BUNDLED STRATUS_PROD_ALLOW_LOGOUT
+    stop_server "$port" "$pid" "$dir"
+    tries=0
+    while [ -n "$(listener_pid "$port")" ]; do
+      tries=$((tries + 1))
+      [ $tries -le 30 ] || die "port $port still taken 30 s after stopping $name"
+      sleep 1
+    done
+    case "$mode" in
+      static) serve_static "$dir" "$port" ;;
+      review) start_one "$dir" review ;;
+      *) start_one "$dir" ;;
+    esac
+  ) </dev/null; then
+    why="restarted"
+  else
+    why="failed to restart (see reap-launch.log)"
+  fi
+  note=
+  [ "$record" != /dev/null ] || note=" (started before servers were recorded: DASH_MSW and STRATUS_PROD_* not kept)"
+  echo "$(date '+%F %T') $why $name ($mode, port $port): $reason$note" | tee -a "$REAP_LOG"
+}
+
+# Restarts every server whose User-Agent names an older Chrome than the one
+# installed, in the Rex session that holds its tab, on the same port and mode,
+# with the env it was recorded with. A server that cannot be restarted that way
+# (no Rex tab, or a port other than its assigned one) keeps running and is
+# logged once per Chrome version.
+restart_after_chrome_update() {
+  local current port pid dir locked mode
+  current=$(installed_chrome_major)
+  [ -n "$current" ] || return 0
+  # fd 3: rex and jq in the loop must not read the server list.
+  while read -r port pid dir <&3; do
+    locked=$(locked_chrome_major "$port" "$pid" "$dir")
+    [ -n "$locked" ] && [ "$locked" != "$current" ] || continue
+    mode=$(server_mode "$pid")
+    restart_server_in_place "$port" "$pid" "$dir" "$mode" \
+      "it sent Chrome $locked, Chrome $current is installed" "Chrome $locked -> $current" || true
+  done 3< <(dev_servers)
+}
+
+# Recycles dev/review servers that outgrew HARD_MAX_GB and have been up for at
+# least RECYCLE_HOURS — even when a browser tab is still connected (e.g. left
+# open overnight, retro R-20261204-2).
+recycle_oversized_servers() {
+  local port pid dir mode mb age
+  while read -r port pid dir <&3; do
+    mode=$(server_mode "$pid")
+    [ "$mode" = dev ] || [ "$mode" = review ] || continue
+    mb=$(memory_mb "$pid")
+    [ "$mb" -gt $((HARD_MAX_GB * 1024)) ] || continue
+    age=$(age_minutes "$pid")
+    [ "$age" -ge $((RECYCLE_HOURS * 60)) ] || continue
+    restart_server_in_place "$port" "$pid" "$dir" "$mode" \
+      "oversized ($((mb / 1024)) GB > ${HARD_MAX_GB} GB, up ${age}m >= ${RECYCLE_HOURS} h)" || true
+  done 3< <(dev_servers)
+}
+
+print_status() {
+  local port pid dir mb chrome current stale=""
+  current=$(installed_chrome_major)
+  printf '%-6s %-7s %-8s %-9s %-4s %-6s %-7s %s\n' PORT MODE MEMORY BROWSERS PI AGE CHROME WORKTREE
+  while read -r port pid dir; do
+    mb=$(memory_mb "$pid")
+    # Static servers stay well under 1 GB; show them in MB.
+    if [ "$mb" -ge 1024 ]; then mb="$((mb / 1024))G"; else mb="${mb}M"; fi
+    chrome=$(locked_chrome_major "$port" "$pid" "$dir")
+    if [ -n "$chrome" ] && [ -n "$current" ] && [ "$chrome" != "$current" ]; then chrome="$chrome!" stale=1; fi
+    printf '%-6s %-7s %-8s %-9s %-4s %-6s %-7s %s\n' "$port" "$(server_mode "$pid")" "$mb" \
+      "$(browser_connections "$port" "$pid")" "$(pi_sessions_in "$dir")" "$(age_minutes "$pid")m" "${chrome:--}" "$(basename "$dir")"
+  done < <(dev_servers)
+  if [ -n "$stale" ]; then
+    echo "! sends an older Chrome than the installed $current and can end the shared session; the next --reap restarts it"
+  fi
+}
+
+prune_debug_chrome_tabs() {
+  # Close excess leaked localhost: tabs in the shared :9222 debug Chrome when no
+  # capture-local run is holding a lock (retro R-20261124-10). Never closes
+  # dash.cloudflare.com or non-localhost tabs.
+  local max_tabs="${STRATUS_CHROME_MAX_LOCAL_TABS:-10}"
+  local lock_dir="$HOME/.local/state/capture-local"
+  if [ -d "$lock_dir" ]; then
+    local pidfile pid
+    for pidfile in "$lock_dir"/*/pid; do
+      [ -f "$pidfile" ] || continue
+      pid=$(tr -dc '0-9' <"$pidfile" 2>/dev/null || true)
+      if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+        return 0
+      fi
+    done
+  fi
+  local json
+  json=$(curl -sf --max-time 2 http://127.0.0.1:9222/json/list 2>/dev/null) || return 0
+  local ids
+  ids=$(CDP_JSON="$json" python3 - "$max_tabs" <<'PY' 2>/dev/null || true
+import json, os, sys
+max_tabs = int(sys.argv[1])
+try:
+    pages = json.loads(os.environ.get("CDP_JSON", "[]"))
+except Exception:
+    sys.exit(0)
+local_pages = [
+    p for p in pages
+    if p.get("type") == "page" and (
+        p.get("url", "").startswith("https://localhost:") or
+        p.get("url", "").startswith("http://localhost:")
+    )
+]
+if len(local_pages) > max_tabs:
+    for p in local_pages[max_tabs:]:
+        if p.get("id"):
+            print(p["id"])
+PY
+  )
+  [ -n "$ids" ] || return 0
+  local closed=0 id
+  while IFS= read -r id; do
+    [ -n "$id" ] || continue
+    curl -sf --max-time 2 "http://127.0.0.1:9222/json/close/$id" >/dev/null 2>&1 && closed=$((closed + 1)) || true
+  done <<<"$ids"
+  if [ "$closed" -gt 0 ]; then
+    echo "$(date '+%F %T') pruned $closed excess localhost tab(s) from :9222 debug Chrome (limit $max_tabs)" | tee -a "$REAP_LOG"
+  fi
+}
+
+reap_strays() {
+  prune_debug_chrome_tabs
+  local pid ppid cmd age port cwd dir
+  # Orphans first: an orphan script holding a CDP connection keeps its Chrome "in use".
+  ps -axo pid=,ppid=,command= | awk '$2 == 1 && $3 ~ /(^|\/)node$/ && $4 ~ /^\/(private\/)?tmp\//' |
+    while read -r pid ppid cmd; do
+      age=$(age_minutes "$pid")
+      [ "$age" -ge $((STRAY_NODE_HOURS * 60)) ] || continue
+      kill -TERM "$pid" 2>/dev/null &&
+        echo "$(date '+%F %T') stopped orphan pid $pid (up ${age}m): ${cmd:0:120}" | tee -a "$REAP_LOG"
+    done
+  # grep exits 1 when no debug Chrome runs; under pipefail that ended --reap before the
+  # server checks, and a 19 GB review server ran two days (retro R-20261119-1).
+  # Agent browsers run Playwright's Chrome for Testing (CHROME_BIN, retro R-20261118-3).
+  { ps -axo pid=,command= | grep -E '^ *[0-9]+ (/Applications/Google Chrome\.app/Contents/MacOS/Google Chrome|/[^ ]*/ms-playwright/chromium-[0-9]+/chrome-mac-arm64/Google Chrome for Testing\.app/Contents/MacOS/Google Chrome for Testing) .*--remote-debugging-port=[0-9]+' || true; } |
+    while read -r pid cmd; do
+      port=$(sed -E 's/.*--remote-debugging-port=([0-9]+).*/\1/' <<<"$cmd")
+      age=$(age_minutes "$pid")
+      [ "$age" -ge $((STRAY_CHROME_HOURS * 60)) ] || continue
+      cwd=$(lsof -a -d cwd -Fn -p "$pid" 2>/dev/null | sed -n 's/^n//p')
+      case "$cwd" in "$HOME/Developer/"*) ;; *) continue ;; esac
+      dir=$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null || echo "$cwd")
+      [ "$(browser_connections "$port" "$pid")" -eq 0 ] || continue
+      [ "$(pi_sessions_in "$dir")" -eq 0 ] || continue
+      kill -TERM "$pid" 2>/dev/null &&
+        echo "$(date '+%F %T') stopped debug Chrome pid $pid (port $port, up ${age}m, from $(basename "$dir")): no CDP client, no pi session" | tee -a "$REAP_LOG"
+    done
+}
+
+reap() {
+  local port pid dir mb browsers reason mode
+  reap_strays
+  find "$AUTH_LOG_DIR" -name '*.log' -mtime +14 -delete 2>/dev/null || true
+  dev_servers | while read -r port pid dir; do
+    mb=$(memory_mb "$pid")
+    browsers=$(browser_connections "$port" "$pid")
+    reason=
+    if [ "$browsers" -gt 0 ]; then
+      mkdir -p "$LAST_BROWSER_DIR" && touch "$LAST_BROWSER_DIR/$port"
+    elif is_idle "$port" "$pid" "$dir"; then
+      reason="idle (no browser, no pi session, up $(age_minutes "$pid")m)"
+    # Review servers reach 20-44 GB by design and their URL goes to a human, who may
+    # take a while to open it: apply the size limit only after IDLE_MINUTES without a
+    # browser (three review URLs died within 8 min on 2026-11-17, retro R-20261117-2).
+    elif [ "$mb" -gt $((MAX_GB * 1024)) ] &&
+      { [ "$(server_mode "$pid")" != review ] ||
+        [ "$(minutes_without_browser "$port" "$pid")" -ge "$IDLE_MINUTES" ]; }; then
+      reason="$((mb / 1024)) GB with no browser connected (limit ${MAX_GB} GB)"
+    elif [ "$(minutes_without_browser "$port" "$pid")" -ge $((ABANDONED_HOURS * 60)) ]; then
+      reason="abandoned (no browser for $(minutes_without_browser "$port" "$pid")m, limit ${ABANDONED_HOURS} h)"
+    fi
+    if [ -n "$reason" ]; then
+      mode=$(server_mode "$pid")
+      stop_server "$port" "$pid" "$dir"
+      echo "$(date '+%F %T') stopped prod:$(basename "$dir") ($mode, port $port): $reason" | tee -a "$REAP_LOG"
+    fi
+  done
+  restart_after_chrome_update
+  recycle_oversized_servers
+}
+
+case "${1:-}" in
+  --list)
+    all_worktrees | while read -r dir; do
+      port=$(jq -r --arg d "$dir" '.[$d] // "-"' "$PORTS_FILE")
+      state=stopped
+      if [ "$port" != "-" ] && owner=$(listener_cwd "$port"); then
+        [ "$owner" = "$dir/src/apps/dash" ] && state=running || state="port taken by $owner"
+      fi
+      printf '%-6s %-9s %s\n' "$port" "$state" "$dir"
+    done
+    ;;
+  --status) print_status ;;
+  --reap)
+    # launchd runs this every 10 min with output in reap-launch.log; log aborts where they're seen.
+    set -E
+    trap 'rc=$?; echo "$(date "+%F %T") reap failed (exit $rc) at line $LINENO: $BASH_COMMAND" >>"$REAP_LOG"' ERR
+    reap ;;
+  --auth-report) auth_report "${2:-}" ;;
+  --port) port_for "$(worktree_root "${2:-.}")" ;;
+  --url) echo "https://localhost:$(port_for "$(worktree_root "${2:-.}")")" ;;
+  --config-path) vite_config_for "$(worktree_root "${2:-.}")" ;;
+  --stop) stop_one "${2:-.}" ;;
+  --static) start_static "${2:-.}" ;;
+  --review) start_one "${2:-.}" review ;;
+  --rebuild) rebuild_static "${2:-.}" ;;
+  --auto) start_one "${2:-.}" ;; # kept for older callers
+  -h | --help) sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//' ;;
+  -*) die "unknown option $1 (see --help)" ;;
+  *) start_one "${1:-.}" ;;
+esac

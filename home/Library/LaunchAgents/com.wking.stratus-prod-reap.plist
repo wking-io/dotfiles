@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Every 10 minutes, stop Stratus `pnpm prod` servers that are idle (no browser
+  connected, no pi session in the worktree, up 30+ minutes) or over 10 GB with
+  no browser connected. Each server grows to 7-16 GB; on 2026-11-02 nine of
+  them filled 48 GB of RAM and 60 GB of swap. Rules: ~/.local/bin/stratus-prod.
+  It also runs when Chrome's Info.plist changes, so servers still sending the
+  old Chrome's User-Agent are restarted at once after an update.
+  Log: ~/.local/state/stratus-prod/reap.log
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.wking.stratus-prod-reap</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/bash</string>
+		<string>-c</string>
+		<string>exec "$HOME/.local/bin/stratus-prod" --reap &gt;&gt; "$HOME/.local/state/stratus-prod/reap-launch.log" 2&gt;&amp;1</string>
+	</array>
+	<key>WatchPaths</key>
+	<array>
+		<string>/Applications/Google Chrome.app/Contents/Info.plist</string>
+	</array>
+	<key>StartInterval</key>
+	<integer>600</integer>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>Nice</key>
+	<integer>10</integer>
+</dict>
+</plist>

@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Open the daily pi retro at 15:00 local time (Central) on weekdays.
+  The work happens in ~/.local/bin/retro-launch. `dot stow` loads this agent;
+  to reload by hand:
+    launchctl bootout gui/$(id -u)/com.wking.pi-retro
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.wking.pi-retro.plist
+  Test now: launchctl kickstart gui/$(id -u)/com.wking.pi-retro
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.wking.pi-retro</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/bash</string>
+		<string>-c</string>
+		<string>mkdir -p "$HOME/.local/state/pi-retro" &amp;&amp; exec "$HOME/.local/bin/retro-launch" &gt;&gt; "$HOME/.local/state/pi-retro/launch.log" 2&gt;&amp;1</string>
+	</array>
+	<key>StartCalendarInterval</key>
+	<array>
+		<dict><key>Weekday</key><integer>1</integer><key>Hour</key><integer>15</integer><key>Minute</key><integer>0</integer></dict>
+		<dict><key>Weekday</key><integer>2</integer><key>Hour</key><integer>15</integer><key>Minute</key><integer>0</integer></dict>
+		<dict><key>Weekday</key><integer>3</integer><key>Hour</key><integer>15</integer><key>Minute</key><integer>0</integer></dict>
+		<dict><key>Weekday</key><integer>4</integer><key>Hour</key><integer>15</integer><key>Minute</key><integer>0</integer></dict>
+		<dict><key>Weekday</key><integer>5</integer><key>Hour</key><integer>15</integer><key>Minute</key><integer>0</integer></dict>
+	</array>
+	<key>RunAtLoad</key>
+	<false/>
+</dict>
+</plist>
