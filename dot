@@ -535,8 +535,9 @@ __stow_dotfiles() {
     # An existing folded link is replaced first: `stow -R home work` fails
     # ("unstow_contents() called with invalid target") when work adds a file
     # under a directory that is still one link into home.
-    local dir part path link_target
+    local dir part path link_target dotfiles_real
     local parts=()
+    dotfiles_real=$(cd "$DOTFILES_DIR" && pwd -P)
     for dir in "${STOW_REAL_DIRS[@]}"; do
         IFS=/ read -ra parts <<< "$dir"
         path="$HOME"
@@ -544,7 +545,7 @@ __stow_dotfiles() {
             path="${path}/${part}"
             if [[ -L "$path" ]]; then
                 link_target=$(cd "$path" && pwd -P)
-                if [[ "$link_target" == "${DOTFILES_DIR}/"* ]]; then
+                if [[ "$link_target" == "${dotfiles_real}/"* ]]; then
                     rm "$path"
                 fi
             fi
