@@ -84,6 +84,7 @@ Use **static mode** (`stratus-prod --static`) for before/after captures: it buil
    - **Custom Playwright CDP scripts** (only when `page.route()` mocking or multi-route batching makes `capture-local.cjs` impractical): always reuse `browser.contexts()[0].newPage()` — never call `browser.newContext()` over CDP (fails with `Browser.setDownloadBehavior`); acquire a slot in `~/.local/state/capture-local` (max 3 concurrent connections on `:9222`) so parallel workers don't trigger `ECONNRESET`/timeouts; and close every page in `finally`.
 5. **Check.** View every PNG with `read`. Before must show the bug, after must not, and no frame may show a login page, spinner, or real data.
 6. **Upload** each PNG with [`scripts/upload-to-gitlab.sh`](scripts/upload-to-gitlab.sh). It prints the markdown link.
+   - **Recapture after UI edits:** if you change visible UI after taking screenshots (including follow-up tweaks or review-comment fixes), recapture every affected screenshot from the latest commit and update the MR description before reporting ready.
 
 Done when uploaded before/after links exist for each touched state, in dark and light, each after captured from this worktree's `$DASH_BASE`, and visually checked.
 
