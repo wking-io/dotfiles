@@ -91,6 +91,8 @@ MAX_SERVERS="${STRATUS_PROD_MAX:-3}"
 MAX_STATIC="${STRATUS_PROD_MAX_STATIC:-6}"
 IDLE_MINUTES="${STRATUS_PROD_IDLE_MINUTES:-30}"
 MAX_GB="${STRATUS_PROD_MAX_GB:-10}"
+HARD_MAX_GB="${STRATUS_PROD_HARD_MAX_GB:-14}"
+RECYCLE_HOURS="${STRATUS_PROD_RECYCLE_HOURS:-4}"
 ABANDONED_HOURS="${STRATUS_PROD_ABANDONED_HOURS:-4}"
 LAST_BROWSER_DIR="$STATE_DIR/last-browser"
 STRAY_NODE_HOURS="${STRATUS_PROD_STRAY_NODE_HOURS:-2}"
@@ -734,13 +736,65 @@ rex_session_with_tab() {
   done
 }
 
+# Restart one running server in place (same port, mode, Rex tab, and recorded env).
+# Prints "restarted" or "failed to restart ..." to REAP_LOG. Returns 0 if attempted.
+restart_server_in_place() {
+  local port="$1" pid="$2" dir="$3" mode="$4" reason="$5" skip_key="${6:-}"
+  local name assigned session why record skipped note
+  name="prod:$(basename "$dir")"
+  assigned=$(jq -r --arg d "$dir" '.[$d] // empty' "$PORTS_FILE")
+  session=$(rex_session_with_tab "$name")
+  why=
+  if [ "$assigned" != "$port" ]; then
+    why="port $port is not its assigned port (${assigned:-none})"
+  elif [ -z "$session" ]; then
+    why="no Rex tab named $name to restart it in"
+  fi
+  if [ -n "$why" ]; then
+    skipped="${skip_key:-$reason}: $why"
+    if [ "$(cat "$SERVERS_DIR/$port.skipped" 2>/dev/null || true)" != "$skipped" ]; then
+      mkdir -p "$SERVERS_DIR" && echo "$skipped" >"$SERVERS_DIR/$port.skipped"
+      echo "$(date '+%F %T') cannot restart $name ($mode, port $port) for $skipped; restart it by hand" | tee -a "$REAP_LOG"
+    fi
+    return 1
+  fi
+  record="$SERVERS_DIR/$port.json"
+  [ "$(jq -r .dir "$record" 2>/dev/null || true)" = "$dir" ] || record=/dev/null
+  # A subshell, so a start that dies does not end --reap.
+  if (
+    env_of() { jq -r --arg k "$1" '.env[$k] // empty' "$record" 2>/dev/null || true; }
+    REX_SESSION=$session DASH_MSW=$(env_of DASH_MSW) STRATUS_PROD_LEAN=$(env_of STRATUS_PROD_LEAN)
+    STRATUS_PROD_BUNDLED=$(env_of STRATUS_PROD_BUNDLED) STRATUS_PROD_ALLOW_LOGOUT=$(env_of STRATUS_PROD_ALLOW_LOGOUT)
+    export REX_SESSION DASH_MSW STRATUS_PROD_LEAN STRATUS_PROD_BUNDLED STRATUS_PROD_ALLOW_LOGOUT
+    stop_server "$port" "$pid" "$dir"
+    tries=0
+    while [ -n "$(listener_pid "$port")" ]; do
+      tries=$((tries + 1))
+      [ $tries -le 30 ] || die "port $port still taken 30 s after stopping $name"
+      sleep 1
+    done
+    case "$mode" in
+      static) serve_static "$dir" "$port" ;;
+      review) start_one "$dir" review ;;
+      *) start_one "$dir" ;;
+    esac
+  ) </dev/null; then
+    why="restarted"
+  else
+    why="failed to restart (see reap-launch.log)"
+  fi
+  note=
+  [ "$record" != /dev/null ] || note=" (started before servers were recorded: DASH_MSW and STRATUS_PROD_* not kept)"
+  echo "$(date '+%F %T') $why $name ($mode, port $port): $reason$note" | tee -a "$REAP_LOG"
+}
+
 # Restarts every server whose User-Agent names an older Chrome than the one
 # installed, in the Rex session that holds its tab, on the same port and mode,
 # with the env it was recorded with. A server that cannot be restarted that way
 # (no Rex tab, or a port other than its assigned one) keeps running and is
 # logged once per Chrome version.
 restart_after_chrome_update() {
-  local current port pid dir locked mode name assigned session why record skipped note
+  local current port pid dir locked mode
   current=$(installed_chrome_major)
   [ -n "$current" ] || return 0
   # fd 3: rex and jq in the loop must not read the server list.
@@ -748,51 +802,25 @@ restart_after_chrome_update() {
     locked=$(locked_chrome_major "$port" "$pid" "$dir")
     [ -n "$locked" ] && [ "$locked" != "$current" ] || continue
     mode=$(server_mode "$pid")
-    name="prod:$(basename "$dir")"
-    assigned=$(jq -r --arg d "$dir" '.[$d] // empty' "$PORTS_FILE")
-    session=$(rex_session_with_tab "$name")
-    why=
-    if [ "$assigned" != "$port" ]; then
-      why="port $port is not its assigned port (${assigned:-none})"
-    elif [ -z "$session" ]; then
-      why="no Rex tab named $name to restart it in"
-    fi
-    if [ -n "$why" ]; then
-      skipped="Chrome $locked -> $current: $why"
-      if [ "$(cat "$SERVERS_DIR/$port.skipped" 2>/dev/null || true)" != "$skipped" ]; then
-        mkdir -p "$SERVERS_DIR" && echo "$skipped" >"$SERVERS_DIR/$port.skipped"
-        echo "$(date '+%F %T') cannot restart $name ($mode, port $port) for $skipped; restart it by hand" | tee -a "$REAP_LOG"
-      fi
-      continue
-    fi
-    record="$SERVERS_DIR/$port.json"
-    [ "$(jq -r .dir "$record" 2>/dev/null || true)" = "$dir" ] || record=/dev/null
-    # A subshell, so a start that dies does not end --reap.
-    if (
-      env_of() { jq -r --arg k "$1" '.env[$k] // empty' "$record" 2>/dev/null || true; }
-      REX_SESSION=$session DASH_MSW=$(env_of DASH_MSW) STRATUS_PROD_LEAN=$(env_of STRATUS_PROD_LEAN)
-      STRATUS_PROD_BUNDLED=$(env_of STRATUS_PROD_BUNDLED) STRATUS_PROD_ALLOW_LOGOUT=$(env_of STRATUS_PROD_ALLOW_LOGOUT)
-      export REX_SESSION DASH_MSW STRATUS_PROD_LEAN STRATUS_PROD_BUNDLED STRATUS_PROD_ALLOW_LOGOUT
-      stop_server "$port" "$pid" "$dir"
-      tries=0
-      while [ -n "$(listener_pid "$port")" ]; do
-        tries=$((tries + 1))
-        [ $tries -le 30 ] || die "port $port still taken 30 s after stopping $name"
-        sleep 1
-      done
-      case "$mode" in
-        static) serve_static "$dir" "$port" ;;
-        review) start_one "$dir" review ;;
-        *) start_one "$dir" ;;
-      esac
-    ) </dev/null; then
-      why="restarted"
-    else
-      why="failed to restart (see reap-launch.log)"
-    fi
-    note=
-    [ "$record" != /dev/null ] || note=" (started before servers were recorded: DASH_MSW and STRATUS_PROD_* not kept)"
-    echo "$(date '+%F %T') $why $name ($mode, port $port): it sent Chrome $locked, Chrome $current is installed$note" | tee -a "$REAP_LOG"
+    restart_server_in_place "$port" "$pid" "$dir" "$mode" \
+      "it sent Chrome $locked, Chrome $current is installed" "Chrome $locked -> $current" || true
+  done 3< <(dev_servers)
+}
+
+# Recycles dev/review servers that outgrew HARD_MAX_GB and have been up for at
+# least RECYCLE_HOURS — even when a browser tab is still connected (e.g. left
+# open overnight, retro R-20261204-2).
+recycle_oversized_servers() {
+  local port pid dir mode mb age
+  while read -r port pid dir <&3; do
+    mode=$(server_mode "$pid")
+    [ "$mode" = dev ] || [ "$mode" = review ] || continue
+    mb=$(memory_mb "$pid")
+    [ "$mb" -gt $((HARD_MAX_GB * 1024)) ] || continue
+    age=$(age_minutes "$pid")
+    [ "$age" -ge $((RECYCLE_HOURS * 60)) ] || continue
+    restart_server_in_place "$port" "$pid" "$dir" "$mode" \
+      "oversized ($((mb / 1024)) GB > ${HARD_MAX_GB} GB, up ${age}m >= ${RECYCLE_HOURS} h)" || true
   done 3< <(dev_servers)
 }
 
@@ -922,6 +950,7 @@ reap() {
     fi
   done
   restart_after_chrome_update
+  recycle_oversized_servers
 }
 
 case "${1:-}" in
