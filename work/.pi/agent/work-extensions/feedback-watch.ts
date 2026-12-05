@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 
 const STATE_PATH = join(homedir(), ".pi/agent/feedback-watch.json");
-const PLAYBOOK_PATH = join(homedir(), ".pi/agent/rex-orchestration/feedback-watch-playbook.md");
+const PLAYBOOK_PATH = join(homedir(), ".pi/agent/work-extensions/feedback-watch-playbook.md");
 
 interface WorkHours {
 	days: number[]; // 0=Sun .. 6=Sat

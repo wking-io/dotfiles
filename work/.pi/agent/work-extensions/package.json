@@ -1,0 +1,20 @@
+{
+  "name": "pi-work-extensions",
+  "private": true,
+  "type": "module",
+  "packageManager": "npm@11.11.0",
+  "workspaces": [
+    "cfpaste"
+  ],
+  "scripts": {
+    "check": "npm run check --workspace=pi-cfpaste-extension && npm run test:stratus-prod",
+    "test:stratus-prod": "node --import tsx --test tests/stratus-prod.test.ts"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-ai": "^1.4.0",
+    "@earendil-works/pi-coding-agent": "^1.4.0",
+    "@types/node": "^24.5.2",
+    "tsx": "^4.20.5",
+    "typescript": "^5.9.2"
+  }
+}

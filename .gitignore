@@ -52,10 +52,8 @@ home/.pi/agent/extensions/**/node_modules/
 !home/.pi/agent/tsconfig.json
 !home/.pi/agent/package.json
 !home/.pi/agent/cloak.json
-# Credential-free config; OAuth tokens and gateway Access tokens stay in
-# mcp-auth.json / auth.json (ignored above).
+# Credential-free config; OAuth tokens stay in mcp-auth.json (ignored above).
 !home/.pi/agent/mcp.json
-!home/.pi/agent/private-gateway.json
 !home/.pi/agent/themes/
 !home/.pi/agent/themes/*.json
 !home/.pi/agent/extensions/
@@ -75,3 +73,6 @@ home/.pi/agent/rex-orchestration/tasks/
 
 # Karabiner-Elements writes backups next to karabiner.json
 home/.config/karabiner/automatic_backups/
+
+# Work profile: npm dependencies for the work pi extension checks
+work/.pi/agent/work-extensions/**/node_modules/

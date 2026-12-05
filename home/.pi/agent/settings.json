@@ -5,5 +5,8 @@
   "defaultModel": "gemini-4-neon",
   "packages": [
     "../../Developer/personal/eir/main"
+  ],
+  "extensions": [
+    "work-extensions"
   ]
 }
