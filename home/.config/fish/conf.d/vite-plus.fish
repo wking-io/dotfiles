@@ -13,17 +13,6 @@ for __vp_dir in $__vp_bin $__vp_fallback
 end
 set -gx PATH $__vp_bin $PATH $__vp_fallback
 
-# npm-token-shims/pnpm wraps the Vite+ pnpm shim to export NPM_TOKEN from the
-# cached cloudflared token, so agent bash calls and git hooks can reach the
-# private registry. It must come before $__vp_bin.
-set -l __npm_token_shims "$HOME/.local/share/npm-token-shims"
-if test -d $__npm_token_shims
-    while set -l __vp_idx (contains -i -- $__npm_token_shims $PATH)
-        set -e PATH[$__vp_idx]
-    end
-    set -gx PATH $__npm_token_shims $PATH
-end
-
 function vp --description "Run Vite+ and apply `vp env use` changes to this shell"
     set -l __vp_command_index 1
     if test (count $argv) -ge 1

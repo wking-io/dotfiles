@@ -1,0 +1,14 @@
+{
+  // Work profile overlay. OPENCODE_CONFIG (conf.d/work-opencode.fish) points
+  // here, and OpenCode merges it over opencode.jsonc.
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    // Cloudflare internal MCP portal; authenticate with `opencode mcp auth cf-portal`
+    // (the fish `oc` alias does this on every launch).
+    "cf-portal": {
+      "type": "remote",
+      "url": "https://portal.mcp.cfdata.org/mcp",
+      "enabled": true
+    }
+  }
+}

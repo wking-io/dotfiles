@@ -38,10 +38,16 @@
 	enabled = true
 
 [user]
-	email = "wking@cloudflare.com"
+	email = "contact@wking.dev"
 	name = "Will King"
 
-# Personal identity for repos under ~/Developer/personal/
+# Work profile overlay (`dot work enable`): work identity and the WARP CA.
+# Git skips a missing include, so without the work profile this does nothing.
+[include]
+	path = "~/.config/git/work_config"
+
+# Personal identity for repos under ~/Developer/personal/. It comes after the
+# work overlay so it wins there.
 [includeIf "gitdir:~/Developer/personal/"]
 	path = "~/.config/git/personal_config"
 [credential "https://github.com"]
@@ -50,6 +56,3 @@
 [credential "https://gist.github.com"]
 	helper = 
 	helper = !/opt/homebrew/bin/gh auth git-credential
-# Cloudflare WARP root CA (written by the Cloudflare setup scripts; ignored if missing)
-[include]
-	path = "~/.local/share/cloudflare-warp-certs/gitconfig"

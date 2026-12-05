@@ -1,0 +1,7 @@
+# Work profile overlay, included from ~/.config/git/config.
+[user]
+	email = "wking@cloudflare.com"
+
+# Cloudflare WARP root CA (written by the Cloudflare setup scripts; ignored if missing)
+[include]
+	path = "~/.local/share/cloudflare-warp-certs/gitconfig"
