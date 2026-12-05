@@ -32,6 +32,7 @@
  *       submit that stays disabled on one side would otherwise time out)
  *   {"press": "Enter", "on": L}  (no "on": the focused element)
  *   {"waitFor": L, "state": "visible"|"hidden"}  {"wait": ms}
+ *   {"eval": "js expression"}  run in page context; prints non-undefined JSON result
  *   {"shot": "name", "clip": L}  crop to L; without clip, to the open dialog,
  *       else TARGET (+ CLIP_TO/HEADER), else the viewport.
  *   L (locator) is a CSS/Playwright selector string, or an object:
@@ -182,6 +183,11 @@ async function runStep(page, step) {
     return step.on === undefined ? page.keyboard.press(step.press) : locate(page, step.on).press(step.press, opts);
   }
   if (step.waitFor !== undefined) return locate(page, step.waitFor).waitFor({ state: step.state || 'visible', ...opts });
+  if (step.eval !== undefined) {
+    const res = await page.evaluate(step.eval);
+    if (res !== undefined) console.log(`eval: ${JSON.stringify(res)}`);
+    return;
+  }
   if (step.wait !== undefined) return page.waitForTimeout(Math.min(Number(step.wait), stepTimeout));
   throw new Error(`Unknown step: ${JSON.stringify(step)}`);
 }
@@ -267,7 +273,16 @@ async function runPage(context, base, side, mode) {
         set(t, k, v) { if (k !== 'dark-mode') t[k] = v; return true; }
       });
       Object.defineProperty(window, 'localStorage', { value: proxy, configurable: true });
+      const applyTheme = () => {
+        const h = document.documentElement;
+        if (!h) return;
+        h.setAttribute('data-mode', dark ? 'dark' : 'light');
+        h.classList.toggle('dark-mode', dark);
+        h.style.colorScheme = dark ? 'dark' : 'light';
+      };
+      applyTheme();
       document.addEventListener('DOMContentLoaded', () => {
+        applyTheme();
         const s = document.createElement('style');
         s.textContent = '#onetrust-consent-sdk{display:none!important}';
         document.head.appendChild(s);
