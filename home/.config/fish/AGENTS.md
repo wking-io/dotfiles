@@ -11,11 +11,11 @@ Layered: `config.fish` -> `conf.d/*.fish` (auto) -> `functions/*.fish` (lazy)
 fish/
 ├── config.fish         # Core: greeting, LANG, EDITOR/VISUAL/SUDO_EDITOR, MANPAGER, vi bindings, vim/vi/v abbrs
 ├── conf.d/             # Auto-sourced config fragments (16 files)
-│   ├── aliases.fish    # Shell aliases (c, code, gs, gch, oc, p/pn, wr, npx/bunx→vpx)
+│   ├── aliases.fish    # Shell aliases (c, code, gs, gch, p/pn, wr, npx/bunx→vpx)
 │   ├── paths.fish      # PATH: .local/bin, .cargo/bin, .dotfiles, .opencode/bin
 │   ├── git.fish        # Git abbreviations init
 │   ├── brew.fish       # Homebrew setup
-│   ├── vite-plus.fish  # Vite+ PATH; puts ~/.local/share/npm-token-shims first
+│   ├── vite-plus.fish  # Vite+ PATH
 │   ├── starship.fish   # Starship prompt init
 │   ├── secrets.fish    # Env tokens (GITIGNORED)
 │   └── ...             # Tool-specific (bun, fzf, pnpm, zoxide, rustup, orbstack, direnv)
@@ -63,7 +63,6 @@ fish/
 | `code` | nvim |
 | `vim`/`vi`/`v` | abbreviations for nvim (`config.fish`) |
 | `gs` / `gch` | git status / git checkout |
-| `oc` | opencode |
 | `p` | pnpm |
 | `npx`/`bunx` | vpx (Vite+) |
 | `pn` | pnpm |
@@ -103,9 +102,18 @@ fish/
 | `nato <text>` | Convert text to NATO phonetic alphabet |
 | `rn` | Right now — current time + calendar |
 | `mcd <dir>` | mkdir -p + cd |
-| `npm-token` | Export `NPM_TOKEN` for Cloudflare's private npm registry (cached `cloudflared` token, login fallback; never written to disk). Non-interactive shells don't need it: `~/.local/share/npm-token-shims/pnpm` (ahead of the Vite+ bin on PATH) exports `NPM_TOKEN` from the cached token per call when it's unset, and never logs in |
 | `freshignore` | Re-apply .gitignore (rm --cached, re-add, commit) |
 | `h2` / `summit` / `cbsudo` | Project helpers (Shopify Hydrogen, summit dev stack, Crunchy Bridge sudo) |
+
+## WORK PROFILE
+
+Cloudflare-only fish files live in `~/.dotfiles/work/.config/fish/` and are stowed next to these on the work profile (`dot work enable`):
+
+- `conf.d/cloudflare-warp-certs.fish`: WARP root CA for CLI tools
+- `conf.d/gitlab.fish`: `GITLAB_HOST=gitlab.cfdata.org` for glab
+- `conf.d/work-opencode.fish`: `OPENCODE_CONFIG` overlay plus `oc` (gateway + cf-portal login, then opencode) and `ocs` (same, in Stratus)
+- `conf.d/work-npm-token.fish`: puts `~/.local/share/npm-token-shims` ahead of the Vite+ bin; its `pnpm` exports `NPM_TOKEN` from the cached `cloudflared` token per call. Named to load after `vite-plus.fish`
+- `functions/npm-token.fish`: interactive `NPM_TOKEN` export for Cloudflare's private npm registry (login fallback; never written to disk)
 
 ## NOTES
 

@@ -14,8 +14,7 @@ npm workspace for pi agent extensions. TypeScript, ESM-only.
 ├── agent/
 │   ├── settings.json     # Provider, model, theme, packages, interview config
 │   ├── cloak.json        # Secret masking patterns for agent output
-│   ├── mcp.json          # Built-in MCP servers (cf-portal); OAuth tokens live in ignored mcp-auth.json
-│   ├── private-gateway.json # private-gateway profiles (origins only, no model IDs or tokens)
+│   ├── mcp.json          # MCP servers for every profile; OAuth tokens live in ignored mcp-auth.json
 │   └── extensions/       # Local TypeScript extensions
 │       ├── private-gateway/      # Private inference gateway providers (auth, catalog, dispatch)
 │       ├── pi-skill-toggle/      # Skill discovery, toggle UI, frontmatter patching
@@ -27,6 +26,8 @@ npm workspace for pi agent extensions. TypeScript, ESM-only.
 ```
 
 Skills live in `home/.agents/skills/` and stow to `~/.agents/skills/`. Do not copy them here.
+
+Cloudflare-only pi config is in `work/.pi/agent/` and stowed on the work profile (see the root AGENTS.md → WORK PROFILE): `APPEND_SYSTEM.md` (work rules), `private-gateway.json`, and `work-extensions/` (cf-portal MCP, stratus-prod, feedback-watch, cfpaste). `work-extensions/` has its own `package.json`; run `npm install && npm run check` there for its typecheck and tests.
 
 ## WHERE TO LOOK
 
@@ -78,7 +79,7 @@ Skills live in `home/.agents/skills/` and stow to `~/.agents/skills/`. Do not co
 
 Most of `agent/` is gitignored by default. Tracked files are explicitly un-ignored:
 - `agent/settings.json`, `agent/cloak.json`, `agent/tsconfig.json`, `agent/package.json`
-- `agent/mcp.json`, `agent/private-gateway.json` (credential-free; never add tokens or overlay model IDs)
+- `agent/mcp.json` (credential-free; never add tokens or overlay model IDs)
 - `agent/extensions/**` (but `node_modules/` within are re-ignored)
 - `agent/themes/*.json`
 
@@ -86,6 +87,6 @@ Most of `agent/` is gitignored by default. Tracked files are explicitly un-ignor
 
 - Pi Web Tools is installed from `git:github.com/dmmulroy/pi-web-tools`; `web-tools.json` is only Helium browser profile config
 - private-gateway supports native pi `/login` + importing existing OpenCode auth
-- Cloudflare auth on a new machine (after `dot stow`): `pi mcp login cf-portal`, then inside pi run `/login` → Cloudflare and `/private-gateway-doctor`. Tokens land in ignored `agent/mcp-auth.json` and `agent/auth.json`.
+- Cloudflare auth on a new machine (after `dot work enable`): inside pi run `/mcp login cf-portal` (cf-portal is registered by an extension, so shell `pi mcp login` does not see it), `/login` → Cloudflare, and `/private-gateway-doctor`. Tokens land in ignored `agent/mcp-auth.json` and `agent/auth.json`.
 - Treat model IDs supplied through local `private-gateway` overlays as private information: never expose them in version-controlled content.
 - pi-skill-toggle has a full UI layer (overlay, render, view-model)

@@ -42,9 +42,10 @@ After installation, the `dot` command will be available globally for ongoing man
 │   │   ├── nvim/      # Neovim configuration
 │   │   └── ...
 │   └── .ideavimrc     # IntelliJ IDEA Vim config
+├── work/              # Cloudflare-only config (stowed to ~ on the work profile)
 ├── packages/
 │   ├── bundle         # Base Brewfile
-│   └── bundle.work    # Work-specific packages
+│   └── bundle.work    # Work profile formulae
 ├── CLAUDE.md          # Instructions for AI assistants
 └── README.md          # This file
 ```
@@ -172,12 +173,25 @@ dot edit
 ```
 Opens the dotfiles directory in your default editor (defined by `$EDITOR`).
 
+#### `dot work` - Cloudflare Work Profile
+```bash
+dot work enable    # stow work/ next to home/ and install packages/bundle.work
+dot work disable   # unload work LaunchAgents and unstow work/
+dot work status    # show the profile
+```
+Cloudflare-internal config (internal skills, Stratus scripts, cf-portal, the
+work git identity, the OpenCode and pi gateway config) lives in `work/` and is
+only linked when the profile is on. The choice is saved in
+`~/.config/dot/profile`; `dot init` asks once ("Set up Cloudflare work
+config?", default no). Without it you get a personal setup with no Cloudflare
+credentials needed.
+
 #### `dot stow` - Update Dotfiles Symlinks
 ```bash
 # Create/update symlinks for configuration files
 dot stow
 ```
-Re-creates symlinks from `home/` directory to your home directory (`~`). Use this after editing configuration files.
+Re-creates symlinks from `home/` (and `work/` on the work profile) to your home directory (`~`). Use this after editing configuration files.
 
 #### `dot link` / `dot unlink` - Global dot Command Installation
 ```bash
@@ -227,9 +241,8 @@ dot package remove docker base  # Remove docker from base bundle only
 - Applications: Arc browser, Raycast, OrbStack
 - AI tools: aider
 
-**`packages/bundle.work`** - Work-specific formula additions:
-- AWS/Kubernetes tools
-- Enterprise development tools
+**`packages/bundle.work`** - Work profile formulae (installed only on the work profile):
+- glab for Cloudflare's GitLab
 - Formulae only; casks must be added to the base bundle
 
 #### Package Features
@@ -244,13 +257,13 @@ dot package remove docker base  # Remove docker from base bundle only
 
 - **Fish Shell**: Custom functions, environment variables, and vendored plugin-git abbreviations
 - **Neovim**: Lua-based configuration with lazy.nvim plugin manager
-- **Git**: Conditional work configuration, custom aliases, GPG signing
+- **Git**: Personal identity, work overlay on the work profile, custom aliases
 
 ### Architecture Highlights
 
 - **GNU Stow**: Manages symlinks from `home/` to `~`
 - **Modular Design**: Separate configs for different tools
-- **Conditional Loading**: Personal Git identity for `~/Developer/personal/` (work identity is the default)
+- **Work profile**: `work/` is a second stow package, linked only when `dot work enable` is on
 - **Plugin Managers**: Each tool uses its own where applicable (lazy.nvim)
 - **Error Resilience**: Package installation continues despite individual failures
 
@@ -319,7 +332,7 @@ dot init  # or brew bundle --file=./packages/bundle
 3. Test configuration changes
 
 #### Git Identities
-The default Git identity is the work identity (wking@cloudflare.com). Repositories under `~/Developer/personal/` automatically use the personal identity (contact@wking.dev) from `home/.config/git/personal_config`.
+The default Git identity is the personal identity (contact@wking.dev). On the work profile, `work/.config/git/work_config` (pulled in by an `[include]` that git skips when the file is missing) switches the default to wking@cloudflare.com and adds the WARP root CA. Repositories under `~/Developer/personal/` always use the personal identity from `home/.config/git/personal_config`.
 
 ## Troubleshooting
 
@@ -400,8 +413,8 @@ dot init --skip-ssh
 # Check what's missing
 dot check-packages
 
-# Install work packages later
-brew bundle --file=./packages/bundle.work
+# Turn on the work profile later (also installs packages/bundle.work)
+dot work enable
 ```
 
 ### Shell Completions
