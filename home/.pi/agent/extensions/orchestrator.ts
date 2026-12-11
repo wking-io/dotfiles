@@ -1,10 +1,12 @@
 /**
- * /orchestrator [name]
+ * /chief [name]  (alias: /orchestrator)
  *
- * Converts the current pi session into a Rex orchestrator in one command:
- * 1. Sets the pi session name to end in "orchestrator" (activates orchestrator-short-commands.ts).
- * 2. Renames the current Rex window to match (activates pinned-urls.ts worker aggregation).
- * 3. Injects ~/.pi/agent/rex-orchestration/orchestrator-brief.md into the conversation.
+ * Converts the current pi session into this Rex session's chief of staff:
+ * 1. Sets the pi session name to end in "chief" (activates orchestrator-short-commands.ts).
+ * 2. Renames the current Rex window to match (activates pinned-urls.ts tab aggregation).
+ * 3. Injects ~/.pi/agent/rex-orchestration/chief.md into the conversation.
+ *
+ * Captains are started by `crew captain`, which names them "<goal> ▸ captain".
  */
 
 import { execFile } from "node:child_process";
@@ -14,7 +16,7 @@ import { basename, join } from "node:path";
 
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 
-const BRIEF_PATH = join(homedir(), ".pi/agent/rex-orchestration/orchestrator-brief.md");
+const BRIEF_PATH = join(homedir(), ".pi/agent/rex-orchestration/chief.md");
 
 export function formatOrchestratorName(arg: string, currentName?: string, cwd?: string, home = homedir()): string {
 	const trimmedArg = arg.trim();
@@ -22,15 +24,15 @@ export function formatOrchestratorName(arg: string, currentName?: string, cwd?: 
 		trimmedArg ||
 		currentName?.trim() ||
 		(cwd && cwd !== "/" && cwd !== home ? basename(cwd) : "");
-	if (!base) return "orchestrator";
-	return /\borchestrator\s*$/i.test(base) ? base : `${base} orchestrator`;
+	if (!base) return "chief";
+	return /\b(?:chief|orchestrator)\s*$/i.test(base) ? base : `${base} chief`;
 }
 
 export function buildOrchestratorPrompt(briefContent: string, sessionName: string, rexSession?: string): string {
 	const header = [
-		`This session has been converted into an orchestrator ("${sessionName}").`,
+		`This session is now the chief of staff ("${sessionName}").`,
 		rexSession ? `Rex session: ${rexSession}.` : undefined,
-		"Follow the orchestrator brief below from now on. Acknowledge briefly and ask what we're orchestrating (or continue with any context already in this thread).",
+		"Follow the chief of staff brief below from now on. Acknowledge briefly, run `crew status`, and ask what we're working on (or continue with any context already in this thread).",
 	]
 		.filter(Boolean)
 		.join(" ");
@@ -74,28 +76,31 @@ async function renameRexWindow(label: string): Promise<{ renamed: boolean; rexSe
 	return { renamed: result !== null, rexSession: sessionId };
 }
 
-export default function orchestratorCommand(pi: ExtensionAPI): void {
-	pi.registerCommand("orchestrator", {
-		description: "Convert this session into an orchestrator (sets name, renames Rex tab, loads orchestrator-brief.md).",
+export default function chiefCommand(pi: ExtensionAPI): void {
+	const command = {
+		description: "Make this session the Rex session's chief of staff (sets name, renames Rex tab, loads chief.md).",
 		async handler(args: string, ctx: ExtensionCommandContext) {
 			if (!existsSync(BRIEF_PATH)) {
-				ctx.ui.notify(`Orchestrator brief not found at ${BRIEF_PATH}`, "error");
+				ctx.ui.notify(`Chief brief not found at ${BRIEF_PATH}`, "error");
 				return;
 			}
 
 			const briefContent = readFileSync(BRIEF_PATH, "utf8");
 			const sessionName = formatOrchestratorName(args, pi.getSessionName(), ctx.cwd);
 			pi.setSessionName(sessionName);
+			process.env.PI_CREW_ROLE = "chief";
 
 			const { renamed, rexSession } = await renameRexWindow(sessionName);
 			const note = renamed
-				? `Orchestrator mode on: "${sessionName}" (Rex tab renamed).`
-				: `Orchestrator mode on: "${sessionName}".`;
+				? `Chief of staff: "${sessionName}" (Rex tab renamed).`
+				: `Chief of staff: "${sessionName}".`;
 			ctx.ui.notify(note, "info");
 
 			pi.sendUserMessage(buildOrchestratorPrompt(briefContent, sessionName, rexSession), {
 				deliverAs: "followUp",
 			});
 		},
-	});
+	};
+	pi.registerCommand("chief", command);
+	pi.registerCommand("orchestrator", { ...command, description: "Alias for /chief." });
 }

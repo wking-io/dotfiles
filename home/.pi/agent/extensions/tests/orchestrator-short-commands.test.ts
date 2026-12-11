@@ -40,3 +40,13 @@ test("recognizes orchestrator sessions", () => {
 		false,
 	);
 });
+
+test("recognizes crew chiefs and captains, never workers", () => {
+	assert.equal(isOrchestratorSession("stratus chief", ""), true);
+	assert.equal(isOrchestratorSession("auth ▸ captain", ""), true);
+	assert.equal(isOrchestratorSession(undefined, '<file name="/Users/wking/.pi/agent/rex-orchestration/captain.md">\n# Captain brief'), true);
+	assert.equal(isOrchestratorSession("anything", "", "captain"), true);
+	assert.equal(isOrchestratorSession("auth ▸ schema · big", "", "worker"), false);
+	// A worker's role wins over a name that happens to end in "captain".
+	assert.equal(isOrchestratorSession("notify-captain", "", "worker"), false);
+});
