@@ -9,6 +9,18 @@ Keep the current thread on its task. When you discover worthwhile work that is
 tangential or unrelated, write a brief and launch a fresh `pi` agent for it in a
 background Rex tab.
 
+## Inside a crew
+
+If `PI_CREW_ROLE` is set you're part of a chief / captain / worker tree:
+
+- **Worker**: don't spawn. List the tangent under "Follow-ups" in your final
+  reply; your captain routes it.
+- **Captain**: start it as one of your workers instead, so it shows on your
+  board: `crew worker <slug> --tier cheap|standard|big --brief <file>`.
+- **Chief**: hand it to the captain it belongs to, or start a new captain.
+
+The rest of this skill is for agents outside a crew.
+
 ## When to spawn
 
 Spawn when **all** are true:

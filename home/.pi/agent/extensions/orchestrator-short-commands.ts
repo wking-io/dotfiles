@@ -6,8 +6,9 @@
  * 2026-11-05 the logpush and dataflare orchestrators ran 14 calls over 150 s
  * (up to 27 min), about 2.3 h in total (retro R-20261105-1).
  *
- * In orchestrator sessions (named "... orchestrator", or whose first prompt
- * points at rex-orchestration/orchestrator-brief.md) this blocks bash calls
+ * In coordinator sessions (a chief or captain: PI_CREW_ROLE set by `crew` or
+ * /chief, a name ending in "chief", "captain" or "orchestrator", or a first
+ * prompt that opens with a chief or captain brief) this blocks bash calls
  * that can wait longer than MAX_WAIT_SECONDS. A call with a `timeout` at or
  * under the limit is bounded and allowed. Without one, it blocks one `sleep`
  * over the limit, a counted loop whose sleeps add up past it, or a
@@ -63,11 +64,20 @@ function firstUserText(entries: ReadonlyArray<{ type: string; message?: { role?:
 	return "";
 }
 
-const ORCHESTRATOR_BRIEF_START_RE =
-	/^\s*(?:<file\s+name="[^"]*rex-orchestration\/orchestrator-brief\.md"|read\s+\S*rex-orchestration\/orchestrator-brief\.md|#\s*Orchestrator brief\b)/i;
+const BRIEF_FILE = String.raw`rex-orchestration\/(?:orchestrator-brief|chief|captain)\.md`;
+const ORCHESTRATOR_BRIEF_START_RE = new RegExp(
+	String.raw`^\s*(?:<file\s+name="[^"]*${BRIEF_FILE}"|read\s+\S*${BRIEF_FILE}|#\s*(?:Orchestrator|Chief of staff|Captain) brief\b)`,
+	"i",
+);
 
-export function isOrchestratorSession(name: string | undefined, firstPrompt: string): boolean {
-	return /\borchestrator\s*$/i.test(name ?? "") || ORCHESTRATOR_BRIEF_START_RE.test(firstPrompt);
+export function isOrchestratorSession(
+	name: string | undefined,
+	firstPrompt: string,
+	role: string | undefined = process.env.PI_CREW_ROLE,
+): boolean {
+	if (role === "chief" || role === "captain") return true;
+	if (role === "worker") return false;
+	return /\b(?:orchestrator|chief|captain)\s*$/i.test(name ?? "") || ORCHESTRATOR_BRIEF_START_RE.test(firstPrompt);
 }
 
 export default function (pi: ExtensionAPI) {

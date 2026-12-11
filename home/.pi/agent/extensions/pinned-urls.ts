@@ -18,9 +18,10 @@
  * listing, not something the session made, so it adds none.
  *
  * In Rex, each tab writes its list to STATE_ROOT/<session>/<block>.json while
- * it runs. A tab whose Rex window label contains "orchestrator" also shows
- * every other tab's list, one line per tab, so the orchestrator is the one
- * place to see a project's servers and links.
+ * it runs. Crew workers in the backstage session write under their main
+ * session (PI_CREW_SESSION). A tab whose Rex window label contains "chief",
+ * "captain" or "orchestrator" also shows every other tab's list, one line per
+ * tab, so it is the one place to see a session's servers and links.
  *
  * `/urls` picks one and opens it with `open`.
  */
@@ -288,12 +289,12 @@ export default function (pi: ExtensionAPI) {
 	let lastWritten = "";
 	let uiCtx: ExtensionContext | undefined;
 
-	const rexSession = process.env.REX_SESSION;
+	const rexSession = process.env.PI_CREW_SESSION || process.env.REX_SESSION;
 	const rexBlock = process.env.REX_BLOCK;
 	const stateDir = rexSession ? path.join(STATE_ROOT, safeName(rexSession)) : undefined;
 	const stateFile = stateDir && rexBlock ? path.join(stateDir, `${safeName(rexBlock)}.json`) : undefined;
 
-	const isOrchestrator = () => /orchestrator/i.test(windowLabel ?? "");
+	const isOrchestrator = () => /orchestrator|chief|captain/i.test(windowLabel ?? "");
 
 	function ownItems(): UrlItem[] {
 		const seen = new Set<string>();

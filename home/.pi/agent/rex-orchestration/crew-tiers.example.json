@@ -1,0 +1,6 @@
+{
+  "//": "Copy to ~/.pi/agent/crew-tiers.local.json (untracked) and fill in real provider/model ids. Never commit private gateway model ids.",
+  "cheap":    { "model": "<provider>/<cheap-model>",    "thinking": "low" },
+  "standard": { "model": "<provider>/<standard-model>", "thinking": "medium" },
+  "big":      { "model": "<provider>/<big-model>",      "thinking": "xhigh" }
+}

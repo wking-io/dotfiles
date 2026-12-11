@@ -62,9 +62,19 @@ When interacting with Cloudflare, use the cf CLI unless the project has a Wrangl
 
 When you discover concrete, worthwhile work that is tangential or unrelated to
 the current task (a bug, flaky test, dead code, stale doc, follow-up), do not
-derail the current thread. If `REX_SESSION` is set, load the `spawn-tangent`
-skill and hand it off to a new pi agent in a background Rex tab. Otherwise,
-list it under "Follow-ups" in your final reply.
+derail the current thread. A crew worker (`PI_CREW_ROLE=worker`) lists it
+under "Follow-ups" in its final reply for its captain to route; a captain
+starts a worker for it with `crew worker`. Otherwise, if `REX_SESSION` is set,
+load the `spawn-tangent` skill and hand it off to a new pi agent in a
+background Rex tab, or list it under "Follow-ups" in your final reply.
+
+## Crew (chief, captains, workers)
+
+Each Rex session can hold one tree: a chief of staff in tab 1 (`/chief`),
+captains with one goal each, and workers under each captain. `crew help`
+lists the commands; the briefs are in `~/.pi/agent/rex-orchestration/`.
+Workers run in the backstage session "<session> · crew", so read and steer
+them with `crew read` and `crew send`, not by looking for their tabs.
 
 ## Tabs
 
