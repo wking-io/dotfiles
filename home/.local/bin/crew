@@ -1,0 +1,340 @@
+#!/usr/bin/env bash
+# crew: run a chief / captain / worker tree of pi agents inside one Rex session.
+#
+# One Rex session = one tree: tab 1 is the chief of staff, each captain owns one
+# goal and has its own tab, and workers run as full pi sessions in a companion
+# "backstage" Rex session ("<session> · crew") so the main tab strip stays clean.
+# Captains read and steer workers through this script; `crew show` pulls a
+# worker into the main session without restarting it.
+#
+# State (read by `crew status` / `crew board`, never tracked in git):
+#   ~/.local/state/pi-crew/<session>/
+#     session.json            main session id + backstage session id
+#     <goal>/goal.md          goal, done-when, plan (captain keeps it current)
+#     <goal>/ledger.jsonl     one line per worker event (spawned, note)
+#     <goal>/decisions.jsonl  questions for the user
+#     <goal>/agents/<slug>.json  where each agent runs (session, window, block)
+#
+# Tiers map to models in ~/.pi/agent/crew-tiers.local.json (untracked; see
+# ~/.pi/agent/rex-orchestration/crew-tiers.example.json).
+#
+# Run `crew help` for commands.
+set -euo pipefail
+
+BRIEFS="$HOME/.pi/agent/rex-orchestration"
+TIERS_FILE="${PI_CREW_TIERS:-$HOME/.pi/agent/crew-tiers.local.json}"
+STATE_ROOT="${XDG_STATE_HOME:-$HOME/.local/state}/pi-crew"
+REX_BUNDLED="$HOME/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex"
+
+die() { echo "crew: $*" >&2; exit 1; }
+warn() { echo "crew: $*" >&2; }
+
+rex_cli() {
+  if [ -n "${REX_BIN_DIR:-}" ] && [ -x "$REX_BIN_DIR/rex" ]; then "$REX_BIN_DIR/rex" "$@"
+  elif command -v rex >/dev/null 2>&1; then rex "$@"
+  elif [ -x "$REX_BUNDLED" ]; then "$REX_BUNDLED" "$@"
+  else die "rex not found (set REX_BIN_DIR or install the Rex CLI)"; fi
+}
+
+command -v jq >/dev/null 2>&1 || die "jq is required"
+
+safe() { printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_'; }
+now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+
+# The main session: a worker in the backstage session still belongs to it.
+main_session() {
+  local s="${PI_CREW_SESSION:-${REX_SESSION:-}}"
+  [ -n "$s" ] || die "not inside Rex (REX_SESSION unset); run crew from a Rex tab"
+  printf '%s' "$s"
+}
+session_dir() { printf '%s/%s' "$STATE_ROOT" "$(safe "$(main_session)")"; }
+
+goal_name() {
+  local g="${1:-${PI_CREW_GOAL:-}}"
+  [ -n "$g" ] || die "no goal: pass --goal GOAL (captains have PI_CREW_GOAL set)"
+  printf '%s' "$g"
+}
+goal_dir() { printf '%s/%s' "$(session_dir)" "$(safe "$1")"; }
+
+json_append() { # file json
+  mkdir -p "$(dirname "$1")"
+  printf '%s\n' "$2" >>"$1"
+}
+
+# "provider/model[:thinking]" for a tier, or empty when unmapped.
+tier_model() {
+  local tier="$1"
+  case "$tier" in cheap|standard|big) ;; *) die "unknown tier '$tier' (cheap, standard, big)";; esac
+  [ -f "$TIERS_FILE" ] || { warn "no $TIERS_FILE; using pi's default model for '$tier'"; return 0; }
+  jq -r --arg t "$tier" '.[$t] | select(. != null) | (.model + (if .thinking then ":" + .thinking else "" end))' "$TIERS_FILE"
+}
+
+# Label of a Rex session id, for naming its backstage session.
+session_label() {
+  rex_cli ls --json 2>/dev/null | jq -r --arg id "$1" \
+    '.sessions[] | select(.session_id == $id or .label == $id) | (.label // .session_id)' | head -n1
+}
+
+session_exists() {
+  rex_cli ls --json 2>/dev/null | jq -e --arg id "$1" '.sessions[] | select(.session_id == $id)' >/dev/null
+}
+
+# Backstage session id for the main session, created on first use.
+backstage_session() {
+  local dir file main id label out
+  main="$(main_session)"; dir="$(session_dir)"; file="$dir/session.json"
+  mkdir -p "$dir"
+  if [ -f "$file" ]; then
+    id="$(jq -r '.backstage // empty' "$file")"
+    if [ -n "$id" ] && session_exists "$id"; then printf '%s' "$id"; return; fi
+  fi
+  label="$(session_label "$main")"; label="${label:-$main} · crew"
+  out="$(rex_cli new "$label" --json)" || die "could not create backstage session '$label'"
+  id="$(printf '%s' "$out" | jq -r '.session_id // .id // empty')"
+  [ -n "$id" ] || die "rex new returned no session id: $out"
+  jq -n --arg main "$main" --arg backstage "$id" --arg label "$label" \
+    '{main: $main, backstage: $backstage, backstage_label: $label}' >"$file"
+  printf '%s' "$id"
+}
+
+# Open a pi tab and record where it runs. Args: goal slug role session label cwd model -- pi-args...
+open_agent() {
+  local goal="$1" slug="$2" role="$3" session="$4" label="$5" cwd="$6" model="$7"; shift 8
+  local main gdir out window block
+  main="$(main_session)"; gdir="$(goal_dir "$goal")"
+  local -a envs=(env "PI_CREW_ROLE=$role" "PI_CREW_SESSION=$main" "PI_CREW_GOAL=$goal" "PI_WORKER_NAME=$slug")
+  [ -n "${PI_SESSION_ID:-}" ] && envs+=("PI_PARENT_SESSION=$PI_SESSION_ID")
+  local -a pi=(pi --name "$label")
+  [ -n "$model" ] && pi+=(--model "$model")
+  out="$(rex_cli window new -s "$session" "$label" -c "$cwd" --focus=false --keep-open --json -- "${envs[@]}" "${pi[@]}" "$@")" \
+    || die "rex window new failed for $label"
+  window="$(printf '%s' "$out" | jq -r '.window_id // .id // empty')"
+  block="$(printf '%s' "$out" | jq -r '.block_ids[0] // .block_id // empty')"
+  mkdir -p "$gdir/agents"
+  jq -n --arg slug "$slug" --arg role "$role" --arg session "$session" --arg window "$window" \
+    --arg block "$block" --arg label "$label" --arg cwd "$cwd" --arg model "$model" --arg at "$(now)" \
+    '{slug: $slug, role: $role, session: $session, window: $window, block: $block, label: $label, cwd: $cwd, model: $model, started: $at}' \
+    >"$gdir/agents/$(safe "$slug").json"
+  printf '%s\n' "$out"
+}
+
+# Resolve "slug", "goal/slug" or "goal/captain" to an agent record path.
+agent_file() {
+  local target="$1" goal slug
+  if [[ "$target" == */* ]]; then goal="${target%%/*}"; slug="${target#*/}"
+  else goal="$(goal_name "")"; slug="$target"; fi
+  local f; f="$(goal_dir "$goal")/agents/$(safe "$slug").json"
+  [ -f "$f" ] || die "no agent '$slug' in goal '$goal' (see crew status)"
+  printf '%s' "$f"
+}
+
+program_state() { # session block -> working|blocked|done|error|idle|gone
+  local out
+  out="$(rex_cli block call -s "$1" -b "$2" program_status 2>/dev/null)" || { echo gone; return; }
+  printf '%s' "$out" | jq -r '(.status.state // .state // .status // .program_status.state // "idle") | if type == "string" then . else "idle" end' 2>/dev/null || echo idle
+}
+
+parse_opts() { # sets OPT_* from --key value pairs; remaining args in ARGS
+  ARGS=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --tier) OPT_TIER="$2"; shift 2;;
+      --brief) OPT_BRIEF="$2"; shift 2;;
+      --goal) OPT_GOAL="$2"; shift 2;;
+      --cwd) OPT_CWD="$2"; shift 2;;
+      --options) OPT_OPTIONS="$2"; shift 2;;
+      --recommend) OPT_RECOMMEND="$2"; shift 2;;
+      --lines) OPT_LINES="$2"; shift 2;;
+      --visible) OPT_VISIBLE=1; shift;;
+      --json) OPT_JSON=1; shift;;
+      --) shift; ARGS+=("$@"); break;;
+      -*) die "unknown option $1";;
+      *) ARGS+=("$1"); shift;;
+    esac
+  done
+}
+OPT_TIER=""; OPT_BRIEF=""; OPT_GOAL=""; OPT_CWD=""; OPT_OPTIONS=""; OPT_RECOMMEND=""; OPT_LINES=60; OPT_VISIBLE=""; OPT_JSON=""
+
+cmd_captain() {
+  parse_opts "$@"
+  local goal="${ARGS[0]:-}"; [ -n "$goal" ] || die "usage: crew captain GOAL --brief FILE [--tier T] [--cwd DIR]"
+  [ -n "$OPT_BRIEF" ] && [ -f "$OPT_BRIEF" ] || die "--brief FILE is required (the goal, its done-when and context)"
+  local gdir model label
+  gdir="$(goal_dir "$goal")"; mkdir -p "$gdir"
+  [ -f "$gdir/goal.md" ] || cp "$OPT_BRIEF" "$gdir/goal.md"
+  touch "$gdir/ledger.jsonl" "$gdir/decisions.jsonl"
+  model="$(tier_model "${OPT_TIER:-standard}")"
+  label="$goal ▸ captain"
+  open_agent "$goal" captain captain "$(main_session)" "$label" "${OPT_CWD:-$PWD}" "$model" -- \
+    "@$BRIEFS/captain.md" "@$gdir/goal.md" \
+    "You are the captain for goal '$goal' in this Rex session. Follow the captain brief. Your goal folder is $gdir."
+  json_append "$gdir/ledger.jsonl" "$(jq -cn --arg at "$(now)" --arg goal "$goal" --arg model "$model" \
+    '{at: $at, event: "captain", slug: "captain", goal: $goal, tier: "standard", model: $model}')"
+}
+
+cmd_worker() {
+  parse_opts "$@"
+  local slug="${ARGS[0]:-}"; [ -n "$slug" ] || die "usage: crew worker SLUG --tier cheap|standard|big --brief FILE [--goal G] [--cwd DIR] [--visible]"
+  [ -n "$OPT_BRIEF" ] && [ -f "$OPT_BRIEF" ] || die "--brief FILE is required"
+  local goal tier model session label gdir brief
+  goal="$(goal_name "$OPT_GOAL")"; tier="${OPT_TIER:-standard}"; model="$(tier_model "$tier")"
+  gdir="$(goal_dir "$goal")"; mkdir -p "$gdir/briefs"
+  [ -f "$gdir/agents/$(safe "$slug").json" ] && die "worker '$slug' already exists in '$goal'"
+  brief="$gdir/briefs/$(safe "$slug").md"; cp "$OPT_BRIEF" "$brief"
+  if [ -n "$OPT_VISIBLE" ]; then session="$(main_session)"; else session="$(backstage_session)"; fi
+  label="$goal ▸ $slug · $tier"
+  open_agent "$goal" "$slug" worker "$session" "$label" "${OPT_CWD:-$PWD}" "$model" -- \
+    "@$brief" "@$BRIEFS/worker.md" "Read the attached task and carry it out."
+  json_append "$gdir/ledger.jsonl" "$(jq -cn --arg at "$(now)" --arg slug "$slug" --arg tier "$tier" --arg model "$model" --arg brief "$brief" \
+    '{at: $at, event: "spawned", slug: $slug, tier: $tier, model: $model, brief: $brief}')"
+}
+
+cmd_read() {
+  parse_opts "$@"; local f; f="$(agent_file "${ARGS[0]:?usage: crew read TARGET [--lines N]}")"
+  rex_cli capture -s "$(jq -r .session "$f")" -b "$(jq -r .block "$f")" --trim --unwrap | tail -n "$OPT_LINES"
+}
+
+cmd_send() {
+  local f; f="$(agent_file "${1:?usage: crew send TARGET MESSAGE}")"; shift
+  local msg="$*"; [ -n "$msg" ] || die "usage: crew send TARGET MESSAGE"
+  local s b; s="$(jq -r .session "$f")"; b="$(jq -r .block "$f")"
+  rex_cli send -s "$s" -b "$b" "$msg"
+  rex_cli send-key -s "$s" -b "$b" enter
+}
+
+move_agent() { # target dest-session
+  local f; f="$(agent_file "$1")"
+  local window; window="$(jq -r .window "$f")"
+  [ -n "$window" ] || die "no window id recorded for $1"
+  rex_cli window move -s "$(jq -r .session "$f")" "$window" --to "$2"
+  local tmp; tmp="$(mktemp)"; jq --arg s "$2" '.session = $s' "$f" >"$tmp" && mv "$tmp" "$f"
+}
+cmd_show() { move_agent "${1:?usage: crew show TARGET}" "$(main_session)"; }
+cmd_hide() { move_agent "${1:?usage: crew hide TARGET}" "$(backstage_session)"; }
+
+cmd_note() {
+  local slug="${1:?usage: crew note SLUG STATUS 'result'}" status="${2:?status}"; shift 2
+  local goal; goal="$(goal_name "")"
+  json_append "$(goal_dir "$goal")/ledger.jsonl" "$(jq -cn --arg at "$(now)" --arg slug "$slug" --arg status "$status" --arg text "$*" \
+    '{at: $at, event: "note", slug: $slug, status: $status, text: $text}')"
+}
+
+cmd_decide() {
+  parse_opts "$@"; local q="${ARGS[*]:-}"; [ -n "$q" ] || die "usage: crew decide 'QUESTION' [--options 'a|b'] [--recommend a] [--goal G]"
+  local goal id; goal="$(goal_name "$OPT_GOAL")"; id="d$(date +%s)$RANDOM"
+  json_append "$(goal_dir "$goal")/decisions.jsonl" "$(jq -cn --arg id "$id" --arg at "$(now)" --arg q "$q" --arg o "$OPT_OPTIONS" \
+    --arg r "$OPT_RECOMMEND" --arg by "${PI_WORKER_NAME:-${PI_CREW_ROLE:-user}}" \
+    '{id: $id, at: $at, question: $q, options: ($o | split("|") | map(select(. != ""))), recommend: $r, by: $by, answer: null}')"
+  echo "$id"
+}
+
+# Open decisions across every goal in this session (latest line per id wins).
+open_decisions() {
+  local dir; dir="$(session_dir)"
+  for f in "$dir"/*/decisions.jsonl; do
+    [ -f "$f" ] || continue
+    local goal; goal="$(basename "$(dirname "$f")")"
+    jq -c --arg goal "$goal" '. + {goal: $goal}' "$f"
+  done | jq -sc 'group_by(.id) | map(last) | map(select(.answer == null)) | sort_by(.at) | .[]'
+}
+
+cmd_decisions() {
+  open_decisions | jq -r '"\(.id)  [\(.goal)] \(.question)" + (if (.options | length) > 0 then "  (" + (.options | join(" / ")) + (if .recommend != "" then "; recommend " + .recommend else "" end) + ")" else "" end)'
+}
+
+cmd_answer() {
+  local id="${1:?usage: crew answer ID 'answer'}"; shift
+  local f line
+  for f in "$(session_dir)"/*/decisions.jsonl; do
+    [ -f "$f" ] || continue
+    line="$(jq -c --arg id "$id" 'select(.id == $id)' "$f" | tail -n1)"
+    if [ -n "$line" ]; then
+      json_append "$f" "$(printf '%s' "$line" | jq -c --arg a "$*" --arg at "$(now)" '.answer = $a | .answered = $at')"
+      return
+    fi
+  done
+  die "no decision $id"
+}
+
+cmd_status() {
+  parse_opts "$@"
+  local dir; dir="$(session_dir)"
+  [ -d "$dir" ] || { echo "No crew in this session yet. Start one with: crew captain GOAL --brief FILE"; return; }
+  local only="${ARGS[0]:-}" gdir goal title f s b state slug label last
+  for gdir in "$dir"/*/; do
+    [ -d "$gdir" ] || continue
+    goal="$(basename "$gdir")"
+    [ -n "$only" ] && [ "$goal" != "$(safe "$only")" ] && continue
+    title="$(grep -m1 -E '^#' "$gdir/goal.md" 2>/dev/null | sed 's/^#* *//')"
+    printf '\n%s%s\n' "$goal" "${title:+  —  $title}"
+    for f in "$gdir"agents/*.json; do
+      [ -f "$f" ] || continue
+      s="$(jq -r .session "$f")"; b="$(jq -r .block "$f")"; slug="$(jq -r .slug "$f")"; label="$(jq -r .label "$f")"
+      state="$(program_state "$s" "$b")"
+      last="$(jq -r --arg slug "$slug" 'select(.slug == $slug and .event == "note") | "\(.status): \(.text)"' "$gdir/ledger.jsonl" 2>/dev/null | tail -n1)"
+      printf '  %-8s %s%s\n' "$state" "$label" "${last:+  —  ${last:0:80}}"
+    done
+    local n; n="$(jq -s 'group_by(.id) | map(last) | map(select(.answer == null)) | length' "$gdir/decisions.jsonl" 2>/dev/null || echo 0)"
+    [ "${n:-0}" -gt 0 ] && printf '  %s waiting on you (crew decisions)\n' "$n"
+  done
+  echo
+}
+
+cmd_board() {
+  local interval="${CREW_BOARD_INTERVAL:-3}"
+  trap 'tput cnorm 2>/dev/null; exit 0' INT TERM
+  tput civis 2>/dev/null || true
+  while true; do
+    local out; out="$({ printf 'crew board · %s · %s\n' "$(session_label "$(main_session)")" "$(date +%H:%M:%S)"; cmd_status "$@"; echo "Waiting on you:"; cmd_decisions | sed 's/^/  /'; } 2>&1)"
+    clear; printf '%s\n' "$out"
+    sleep "$interval"
+  done
+}
+
+cmd_advise() {
+  parse_opts "$@"
+  [ -n "$OPT_BRIEF" ] && [ -f "$OPT_BRIEF" ] || die "usage: crew advise --brief FILE [--tier big]"
+  local model; model="$(tier_model "${OPT_TIER:-big}")"
+  local -a pi=(pi -p --no-session)
+  [ -n "$model" ] && pi+=(--model "$model")
+  "${pi[@]}" "@$OPT_BRIEF" "Answer the question in the attached file. Be concise: the answer, then the reasons."
+}
+
+cmd_path() { parse_opts "$@"; goal_dir "$(goal_name "${ARGS[0]:-$OPT_GOAL}")"; echo; }
+
+cmd_help() {
+  cat <<'EOF'
+crew: a chief / captain / worker tree of pi agents in one Rex session.
+
+Captains (run from the chief's tab):
+  crew captain GOAL --brief FILE [--tier T] [--cwd DIR]   new captain tab for a goal
+  crew status [GOAL]                     every captain and worker with live state
+  crew decisions                         open questions for the user, all goals
+  crew answer ID 'answer'                record the user's answer
+  crew board                             live status + decisions (run in a Rex split)
+
+Workers (run from a captain's tab; GOAL comes from PI_CREW_GOAL):
+  crew worker SLUG --tier cheap|standard|big --brief FILE [--cwd DIR] [--visible]
+  crew read SLUG [--lines N]             last lines of a worker's screen
+  crew send SLUG 'message'               steer a worker (idle or busy)
+  crew show SLUG / crew hide SLUG        move a worker into / out of the main session
+  crew note SLUG STATUS 'result'         record a result in the ledger
+  crew decide 'question' [--options 'a|b'] [--recommend a]
+  crew advise --brief FILE [--tier big]  one-shot answer from a model, no tab
+  crew path                              this goal's state folder
+
+TARGET for read/send/show/hide is SLUG, GOAL/SLUG or GOAL/captain.
+Workers run in the backstage session "<session> · crew" unless --visible.
+Tier models: ~/.pi/agent/crew-tiers.local.json (untracked).
+EOF
+}
+
+main() {
+  local cmd="${1:-help}"; shift || true
+  case "$cmd" in
+    captain|worker|read|send|show|hide|note|decide|decisions|answer|status|board|advise|path|help) "cmd_$cmd" "$@";;
+    -h|--help) cmd_help;;
+    *) die "unknown command '$cmd' (crew help)";;
+  esac
+}
+main "$@"
