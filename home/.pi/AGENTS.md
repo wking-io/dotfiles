@@ -39,6 +39,9 @@ Cloudflare-only pi config is in `work/.pi/agent/` and stowed on the work profile
 | Create standalone extension | `agent/extensions/<name>.ts` |
 | Create skill | `home/.agents/skills/<name>/SKILL.md` |
 | Secret masking | `agent/cloak.json` |
+| Chief / captain / worker briefs | `agent/rex-orchestration/{chief,captain,worker}.md` |
+| Crew CLI (spawn, backstage workers, status, decisions, board) | `home/.local/bin/crew` (`crew help`) |
+| Crew model tiers | `~/.pi/agent/crew-tiers.local.json` (untracked; copy `agent/rex-orchestration/crew-tiers.example.json`) |
 | Pi Web Tools source | `~/Code/personal/pi-web-tools` |
 | Type-check and test local packages | `npm run check` (from .pi root) |
 
